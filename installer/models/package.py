@@ -6,13 +6,43 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 
+COMPAT_COMPATIBLE = "compatible"
+COMPAT_INCOMPATIBLE = "incompatible"
+COMPAT_UNKNOWN = "unknown"
+
+KNOWN_CAPABILITIES = frozenset({"wifi", "ble", "nvs", "littlefs", "ota", "psram", "nat"})
+
+
 @dataclass
 class CompatibilitySpec:
     platforms: list[str] = field(default_factory=list)
     frameworks: list[str] = field(default_factory=list)
+    families: list[str] = field(default_factory=list)
     boards: list[str] = field(default_factory=list)
+    exclude_boards: list[str] = field(default_factory=list)
+    required_capabilities: list[str] = field(default_factory=list)
     min_flash_mb: int = 4
+    min_ram_kb: int = 0
+    min_app_partition_kb: int = 0
     notes: str = ""
+
+
+@dataclass
+class ModuleCompatibility:
+    """Three-state compatibility evaluation for a single module against a project."""
+
+    module_id: str
+    status: str  # "compatible" | "incompatible" | "unknown"
+    reasons: list[str] = field(default_factory=list)
+    missing_capabilities: list[str] = field(default_factory=list)
+    unknown_factors: list[str] = field(default_factory=list)
+
+    @property
+    def is_compatible(self) -> bool:
+        return self.status == COMPAT_COMPATIBLE
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
 
 
 @dataclass

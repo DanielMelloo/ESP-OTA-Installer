@@ -10,7 +10,9 @@
   "compatibility": {
     "platforms": ["espressif32", "pioarduino"],
     "frameworks": ["arduino"],
+    "families": ["esp32", "esp32s2", "esp32s3", "esp32c3"],
     "boards": ["esp32*"],
+    "required_capabilities": ["wifi", "nvs"],
     "min_flash_mb": 4,
     "notes": "Requires Arduino-ESP32 3.x (pioarduino) or custom lwIP IP_NAPT build. Installer can upgrade platformio.ini automatically and reversibly."
   },

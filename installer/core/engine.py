@@ -22,7 +22,11 @@ from installer.core.platformio_runner import run_build_test
 from installer.core.security_audit import redact_data, redact_text, sha256_bytes, sha256_file
 from installer.core.source_patcher import inject_eufi_into_source, strip_eufi_from_source
 from installer.core.web_bundler import generate_littlefs_assets, generate_progmem_header
-from installer.models.package import ModuleManifest
+from installer.models.package import (
+    COMPAT_INCOMPATIBLE,
+    COMPAT_UNKNOWN,
+    ModuleManifest,
+)
 from installer.models.plan import ConflictItem, InstallPlan, PlannedFileAction
 from installer.models.project import ProjectInfo
 from installer.models.state import InstalledModuleRecord, OperationReport, ProjectState
@@ -636,6 +640,7 @@ class InstallerEngine:
         selected_env: str | None = None,
         allow_unverified: bool = False,
         overwrite_conflicts: bool = False,
+        allow_unknown_compatibility: bool = False,
     ) -> InstallPlan:
         """Compute every file creation, update, patch, skip, and conflict without modifying disk."""
         project: ProjectInfo = detect_project(project_path, selected_env=selected_env)
@@ -662,12 +667,36 @@ class InstallerEngine:
         pio_lib_deps: list[str] = []
         build_flags: list[str] = []
 
+        # Compute project diagnostics up front so per-module capabilities can be checked
+        diag = diagnose_project(project)
+
         # Compatibility & package trust verification
         for m in manifests:
-            is_ok, reasons = self.catalog.is_compatible(m, project)
-            if not is_ok:
-                for r in reasons:
-                    warnings.append(f"[{m.id}] Compatibility issue: {r}")
+            mod_compat = self.catalog.evaluate_compatibility(
+                m, project, capabilities=diag.capabilities
+            )
+            if mod_compat.status == COMPAT_INCOMPATIBLE:
+                conflicts.append(
+                    ConflictItem(
+                        path=f"compatibility:{m.id}",
+                        module_id=m.id,
+                        reason=f"MODULE_INCOMPATIBLE: {'; '.join(mod_compat.reasons)}",
+                        resolution_hint="Module is incompatible with this board/platform/partition layout. Adjust configuration or deselect the module.",
+                    )
+                )
+            elif mod_compat.status == COMPAT_UNKNOWN:
+                if not allow_unknown_compatibility:
+                    conflicts.append(
+                        ConflictItem(
+                            path=f"compatibility:{m.id}",
+                            module_id=m.id,
+                            reason=f"COMPATIBILITY_UNKNOWN: {'; '.join(mod_compat.reasons)}",
+                            resolution_hint="Could not verify all requirements automatically. Confirm board/flash settings or use advanced mode with verification build.",
+                        )
+                    )
+                else:
+                    for r in mod_compat.reasons:
+                        warnings.append(f"[{m.id}] Advanced mode (UNKNOWN compatibility): {r}")
             if not m.verified:
                 for w in m.verification_warnings:
                     warnings.append(f"[{m.id}] Security/integrity warning: {w}")
@@ -1024,7 +1053,6 @@ class InstallerEngine:
                     )
 
         # Surface OTA / NAT diagnostic warnings relevant to selected modules
-        diag = diagnose_project(project)
         if "eufi-ota" in resolved_ids and not diag.capabilities.get("ota_supported", True):
             warnings.append(
                 "OTA Manager selected, but current partition table disables dual-slot OTA. Switch board_build.partitions to default.csv or min_spiffs.csv."
@@ -1067,6 +1095,7 @@ class InstallerEngine:
         selected_env: str | None = None,
         allow_unverified: bool = False,
         overwrite_conflicts: bool = False,
+        allow_unknown_compatibility: bool = False,
         run_compile_test: bool = False,
         progress_cb: Callable[[int, str], None] | None = None,
         log_cb: Callable[[str], None] | None = None,
@@ -1092,6 +1121,7 @@ class InstallerEngine:
             selected_env=project.selected_env or selected_env,
             allow_unverified=allow_unverified,
             overwrite_conflicts=overwrite_conflicts,
+            allow_unknown_compatibility=allow_unknown_compatibility,
         )
 
         report = OperationReport(

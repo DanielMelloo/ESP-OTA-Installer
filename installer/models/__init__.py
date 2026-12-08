@@ -1,9 +1,13 @@
 """Data models for ESP Universal Framework Installer."""
 
 from installer.models.package import (
+    COMPAT_COMPATIBLE,
+    COMPAT_INCOMPATIBLE,
+    COMPAT_UNKNOWN,
     CompatibilitySpec,
     DependencySpec,
     FileSpec,
+    ModuleCompatibility,
     ModuleManifest,
     ModuleOption,
     WebSpec,

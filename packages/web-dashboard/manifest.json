@@ -8,9 +8,11 @@
   "author": "EUFI Project",
   "required": false,
   "compatibility": {
-    "platforms": ["espressif32"],
+    "platforms": ["espressif32", "pioarduino"],
     "frameworks": ["arduino"],
+    "families": ["esp32", "esp32s2", "esp32s3", "esp32c3"],
     "boards": ["esp32*"],
+    "required_capabilities": ["wifi"],
     "min_flash_mb": 4,
     "notes": "Default PROGMEM mode requires no filesystem upload. Optional LittleFS mode writes gzipped assets to data/eufi/."
   },

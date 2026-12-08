@@ -8,9 +8,11 @@
   "author": "EUFI Project",
   "required": false,
   "compatibility": {
-    "platforms": ["espressif32"],
+    "platforms": ["espressif32", "pioarduino"],
     "frameworks": ["arduino"],
+    "families": ["esp32", "esp32s2", "esp32s3", "esp32c3"],
     "boards": ["esp32*"],
+    "required_capabilities": ["ota", "nvs"],
     "min_flash_mb": 4,
     "notes": "Requires dual OTA partition table (e.g., default.csv or min_spiffs.csv)."
   },

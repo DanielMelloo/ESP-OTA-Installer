@@ -40,6 +40,8 @@ class ProjectInfo:
     detected_platform: str = ""
     detected_framework: str = ""
     board_family: str = ""  # e.g., "esp32", "esp32s3", "esp32c3", "unknown"
+    detected_flash_mb: int | None = None
+    detected_app_partition_kb: int | None = None
     src_dir: str = "src"
     lib_dir: str = "lib"
     data_dir: str = "data"

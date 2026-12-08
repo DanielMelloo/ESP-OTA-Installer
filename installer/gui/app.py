@@ -100,10 +100,15 @@ class DesktopApi:
             installed_set = set(project.installed_modules) | set(state.modules.keys())
             modules_out: list[dict[str, Any]] = []
             for m in self.catalog.list_modules():
-                ok, reasons = self.catalog.is_compatible(m, project)
+                mod_compat = self.catalog.evaluate_compatibility(
+                    m, project, capabilities=diagnostics.capabilities
+                )
                 entry = m.to_dict()
-                entry["compatible"] = ok
-                entry["compatibility_reasons"] = reasons
+                entry["compatible"] = mod_compat.is_compatible
+                entry["compatibility_status"] = mod_compat.status
+                entry["compatibility_reasons"] = list(mod_compat.reasons)
+                entry["missing_capabilities"] = list(mod_compat.missing_capabilities)
+                entry["unknown_factors"] = list(mod_compat.unknown_factors)
                 entry["installed"] = m.id in installed_set
                 entry["installed_version"] = (
                     state.modules[m.id].version
