@@ -33,6 +33,7 @@ public:
     bool begin();
     void loop();
 
+    void printNetworkStatus();
     void scheduleReboot(uint32_t delayMs = 800);
 
     EufiStorage& storage() { return _storage; }
@@ -50,4 +51,8 @@ private:
     EufiHttpServer _server;
     bool _rebootPending = false;
     uint32_t _rebootAtMs = 0;
+    bool _delayedBannerPrinted = false;
+    uint32_t _bootMs = 0;
+    bool _lastStaConnected = false;
+    String _serialCmdBuf;
 };

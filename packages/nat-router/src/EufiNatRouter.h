@@ -8,7 +8,7 @@
 #endif
 
 #ifndef EUFI_NAT_AP_IP
-#define EUFI_NAT_AP_IP "192.168.40.1"
+#define EUFI_NAT_AP_IP "192.168.4.1"
 #endif
 
 /**

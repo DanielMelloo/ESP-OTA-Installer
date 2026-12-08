@@ -67,6 +67,7 @@ bool EufiApManager::applyModeAndAp(
         WiFi.mode(WIFI_STA);
     } else if (mode == "ap") {
         WiFi.mode(WIFI_AP);
+        WiFi.softAPConfig(IPAddress(192, 168, 4, 1), IPAddress(192, 168, 4, 1), IPAddress(255, 255, 255, 0));
         WiFi.softAP(
             _apSsid.c_str(),
             _hasApPassword ? password.c_str() : nullptr,
@@ -76,6 +77,7 @@ bool EufiApManager::applyModeAndAp(
         );
     } else {
         WiFi.mode(WIFI_AP_STA);
+        WiFi.softAPConfig(IPAddress(192, 168, 4, 1), IPAddress(192, 168, 4, 1), IPAddress(255, 255, 255, 0));
         WiFi.softAP(
             _apSsid.c_str(),
             _hasApPassword ? password.c_str() : nullptr,

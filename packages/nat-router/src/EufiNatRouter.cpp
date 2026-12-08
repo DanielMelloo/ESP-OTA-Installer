@@ -43,8 +43,12 @@ bool EufiNatRouter::begin(EufiKernel& kernel) {
 void EufiNatRouter::applyApSubnet() {
     IPAddress ip;
     if (!ip.fromString(_apSubnetIp)) {
-        ip = IPAddress(192, 168, 40, 1);
+        ip = IPAddress(192, 168, 4, 1);
         _apSubnetIp = ip.toString();
+    }
+    // Only reconfigure AP IP if it actually differs from current softAP IP (avoids resetting DHCP unnecessarily)
+    if (WiFi.softAPIP() == ip) {
+        return;
     }
     IPAddress mask(255, 255, 255, 0);
     wifi_mode_t m = WiFi.getMode();

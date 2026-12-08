@@ -17,6 +17,14 @@ def _minify_basic(content: str, ext: str) -> str:
         content = re.sub(r"<!--.*?-->", "", content, flags=re.DOTALL)
         lines = [line.strip() for line in content.splitlines() if line.strip()]
         return "\n".join(lines)
+    if ext == ".js":
+        lines = []
+        for line in content.splitlines():
+            s = line.strip()
+            if not s or s.startswith("//"):
+                continue
+            lines.append(s)
+        return "\n".join(lines)
     return content.strip()
 
 

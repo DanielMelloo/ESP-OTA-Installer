@@ -2,7 +2,7 @@
 
 static const char* COLLECTED_HEADERS[] = {"Authorization", "X-EUFI-Token", "X-Firmware-SHA256"};
 
-EufiHttpServer::EufiHttpServer(uint16_t port) : _server(port) {}
+EufiHttpServer::EufiHttpServer(uint16_t port) : _server(port), _port(port) {}
 
 void EufiHttpServer::begin() {
     if (_started) {

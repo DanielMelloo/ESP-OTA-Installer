@@ -19,7 +19,11 @@
     "pio_lib_deps": [
       "bblanchon/ArduinoJson@^7.2.0"
     ],
-    "build_flags": []
+    "build_flags": [
+      "-Os",
+      "-DARDUINOJSON_ENABLE_COMMENTS=0",
+      "-DARDUINOJSON_USE_DOUBLE=0"
+    ]
   },
   "files": [
     {"source": "src/EufiModule.h", "target": "lib/eufi/EufiModule.h", "kind": "code"},

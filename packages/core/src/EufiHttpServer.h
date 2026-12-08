@@ -20,6 +20,7 @@ public:
 
     void begin();
     void handleClient();
+    uint16_t port() const { return _port; }
 
     void setAuthChecker(AuthChecker checker);
     bool checkAuth();
@@ -43,6 +44,7 @@ public:
 
 private:
     WebServer _server;
+    uint16_t _port = 80;
     AuthChecker _authChecker = nullptr;
     bool _started = false;
 };

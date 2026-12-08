@@ -203,6 +203,12 @@ def _patch_platformio_ini(
             managed_block.append(f"    {flag}")
     if use_littlefs and not has_fs:
         managed_block.append("board_build.filesystem = littlefs")
+    elif not use_littlefs:
+        has_lib_ignore = any(
+            re.match(r"^\s*lib_ignore\s*=", ln) for ln in section_lines
+        )
+        if not has_lib_ignore:
+            managed_block.append("lib_ignore = LittleFS")
     if upgrade_platform_for_nat:
         has_plat_pkgs = any(
             re.match(r"^\s*platform_packages\s*=", ln) for ln in section_lines
@@ -314,7 +320,7 @@ def _generate_eufi_config_h(
     if "eufi-nat-router" in ids:
         nat_opts = options.get("eufi-nat-router", {})
         nat_enabled = bool(nat_opts.get("enabled_by_default", True))
-        nat_ap_ip = str(nat_opts.get("ap_subnet_ip", "192.168.40.1"))
+        nat_ap_ip = str(nat_opts.get("ap_subnet_ip", "192.168.4.1"))
         lines.append(f"#define EUFI_NAT_ENABLED_DEFAULT {1 if nat_enabled else 0}")
         lines.append(f'#define EUFI_NAT_AP_IP "{nat_ap_ip}"')
 

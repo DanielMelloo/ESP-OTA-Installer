@@ -146,7 +146,7 @@ def test_nat_router_auto_upgrades_and_reverts_platformio_platform(tmp_path: Path
     # Config header has NAT defines
     cfg = (proj / "lib" / "eufi" / "EufiConfig.h").read_text(encoding="utf-8")
     assert "#define EUFI_MODULE_NAT_ROUTER 1" in cfg
-    assert '#define EUFI_NAT_AP_IP "192.168.40.1"' in cfg
+    assert '#define EUFI_NAT_AP_IP "192.168.4.1"' in cfg
 
     # Uninstalling eufi-nat-router cleanly restores original `platform = espressif32`
     uninst = engine.uninstall(proj, module_ids=["eufi-nat-router"])

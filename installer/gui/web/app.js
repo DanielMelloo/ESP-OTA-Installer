@@ -812,7 +812,35 @@
         $("chkAutoMonitorAfterFlash").checked &&
         state.selectedPort
       ) {
-        await connectSerial();
+        autoOpenSerialAfterUpload();
+      }
+    }
+  }
+
+  async function autoOpenSerialAfterUpload() {
+    const consoleEl = $("serialConsole");
+    consoleEl.textContent = `[Monitor] Upload concluído! Aguardando ${state.selectedPort} liberar após reset do ESP32...`;
+    consoleEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    const baud = Number($("baudSelect").value) || 115200;
+    const maxAttempts = 4;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      await new Promise((r) => setTimeout(r, attempt === 1 ? 1300 : 900));
+      if (state.serialConnected) return;
+      const res = await api().serial_connect(state.selectedPort, baud);
+      if (res.ok) {
+        state.serialConnected = true;
+        updateSerialUi(true, state.selectedPort, baud);
+        showDeviceAdvice(null, "");
+        if (!state.serialTimer) {
+          state.serialTimer = setInterval(pollSerial, 250);
+        }
+        return;
+      }
+      if (attempt < maxAttempts) {
+        consoleEl.textContent += `\n[Monitor] Tentativa ${attempt}/${maxAttempts} aguardando porta ${state.selectedPort}...`;
+      } else {
+        toast(res.error, "err");
+        showDeviceAdvice(res.advice, res.error);
       }
     }
   }

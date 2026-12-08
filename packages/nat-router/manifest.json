@@ -51,8 +51,8 @@
       "key": "ap_subnet_ip",
       "label": "IP da Sub-rede do AP",
       "type": "string",
-      "default": "192.168.40.1",
-      "description": "IP/gateway do AP usado no modo roteador para evitar conflito com roteadores 192.168.0.x / 192.168.1.x."
+      "default": "192.168.4.1",
+      "description": "IP/gateway do AP (padrão 192.168.4.1). Altere apenas se seu roteador principal também usar 192.168.4.x."
     }
   ],
   "cpp": {
