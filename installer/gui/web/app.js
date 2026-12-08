@@ -176,7 +176,10 @@
     $("projPathDisplay").textContent = p.root_path;
     $("metaType").textContent = p.project_type.toUpperCase();
     $("metaPlatform").textContent = p.detected_platform || "—";
-    $("metaBoard").textContent = `${p.detected_board || "—"} (${p.board_family})`;
+    const confMap = { high: "alta", low: "baixa", none: "desconhecida" };
+    const confLabel = confMap[p.board_detection_confidence] || "";
+    const srcLabel = p.board_detection_source ? ` · ${p.board_detection_source}` : "";
+    $("metaBoard").textContent = `${p.detected_board || "—"} (${p.board_family}${confLabel ? ` · conf. ${confLabel}${srcLabel}` : ""})`;
     $("metaFramework").textContent = p.detected_framework || "—";
     $("metaInstalled").textContent = `${p.installed_modules.length} instalado(s)`;
     $("metaPioCli").textContent = d.capabilities.pio_cli_available ? "Disponível" : "Não encontrado";

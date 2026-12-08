@@ -93,10 +93,74 @@ def diagnose_project(project: ProjectInfo) -> DiagnosticReport:
             )
         )
 
+    # 1b. Partial PlatformIO config warning (unresolved variables / extra_configs)
+    if project.config_resolution == "partial":
+        items.append(
+            DiagnosticItem(
+                code="PIO_CONFIG_PARTIAL",
+                severity="warning",
+                category="structure",
+                title="Diagnóstico parcial da configuração PlatformIO",
+                message=" ".join(project.config_warnings)
+                or "Algumas variáveis ou extra_configs do platformio.ini não puderam ser resolvidas sem o PlatformIO CLI.",
+                recommendation="Instale/configure o PlatformIO CLI ou verifique as variáveis do ambiente selecionado.",
+            )
+        )
+
+    # 1c. Board identification origin & confidence (Phase 2B Gate)
+    if project.project_type == "platformio" and env is not None:
+        if project.board_detection_confidence == "high":
+            items.append(
+                DiagnosticItem(
+                    code="BOARD_DETECTION_HIGH",
+                    severity="ok",
+                    category="compatibility",
+                    title="Placa identificada por Board ID oficial (confiança alta)",
+                    message=f"Board ID '{project.detected_board}' → família '{project.board_family}' (origem: {project.board_detection_source}, flash: {project.detected_flash_mb or 'desconhecida'} MB).",
+                )
+            )
+        elif project.board_detection_confidence == "low":
+            items.append(
+                DiagnosticItem(
+                    code="BOARD_DETECTION_HEURISTIC",
+                    severity="info",
+                    category="compatibility",
+                    title="Placa identificada por heurística de nome (confiança baixa)",
+                    message=f"Board '{project.detected_board}' não está no registro oficial; família inferida como '{project.board_family}'.",
+                    recommendation="Verifique flash física e capacidades da placa antes de instalar módulos sensíveis.",
+                )
+            )
+        else:
+            items.append(
+                DiagnosticItem(
+                    code="BOARD_DETECTION_UNKNOWN",
+                    severity="warning",
+                    category="compatibility",
+                    title="Placa não identificada (família desconhecida)",
+                    message=f"Não foi possível identificar a família do chip para board '{project.detected_board or 'vazio'}'.",
+                    recommendation="Use um Board ID oficial do PlatformIO ou revise compatibilidade por módulo antes de instalar.",
+                )
+            )
+
     # 2. Platform & board family check
     platform_lower = project.detected_platform.lower()
     is_pioarduino = "pioarduino" in platform_lower
-    if "espressif32" in platform_lower or is_pioarduino or project.board_family in SUPPORTED_ESP32_FAMILIES:
+    if project.board_family == "esp8266" or "espressif8266" in platform_lower:
+        compatible = False
+        capabilities["nvs_supported"] = False
+        capabilities["ble_supported"] = False
+        capabilities["nat_routing_enabled"] = False
+        items.append(
+            DiagnosticItem(
+                code="PLAT_ESP8266_LIMITED",
+                severity="error",
+                category="compatibility",
+                title="Perfil ESP8266 detectado (incompatível com módulos exclusivos ESP32)",
+                message=f"Board '{project.detected_board}' usa ESP8266, que não possui NVS, BLE nem APIs nativas do ESP32 exigidas pela v1.0.",
+                recommendation="Selecione um projeto ESP32 (esp32dev, ESP32-S2, ESP32-S3 ou ESP32-C3).",
+            )
+        )
+    elif "espressif32" in platform_lower or is_pioarduino or project.board_family in SUPPORTED_ESP32_FAMILIES:
         capabilities["supported_platform"] = True
         capabilities["nvs_supported"] = True
         capabilities["littlefs_supported"] = True

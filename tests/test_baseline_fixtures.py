@@ -27,7 +27,7 @@ EXAMPLE_DIR = REPO_ROOT / "examples" / "esp32-pio-sample"
         ("pio_esp32c3_extends", "platformio", "esp32c3"),
         ("pio_esp32_no_ota", "platformio", "esp32"),
         ("pio_esp8266_arduino", "platformio", "esp8266"),
-        ("pio_unknown_board", "platformio", "esp32"),
+        ("pio_unknown_board", "platformio", "unknown"),
     ],
 )
 def test_baseline_fixtures_detect_cleanly(

@@ -40,6 +40,10 @@ class ProjectInfo:
     detected_platform: str = ""
     detected_framework: str = ""
     board_family: str = ""  # e.g., "esp32", "esp32s3", "esp32c3", "unknown"
+    board_detection_source: str = ""  # "board_id_registry" | "name_heuristic" | "unresolved"
+    board_detection_confidence: str = ""  # "high" | "low" | "none"
+    config_resolution: str = "complete"  # "complete" | "pio_cli" | "partial"
+    config_warnings: list[str] = field(default_factory=list)
     detected_flash_mb: int | None = None
     detected_app_partition_kb: int | None = None
     src_dir: str = "src"
