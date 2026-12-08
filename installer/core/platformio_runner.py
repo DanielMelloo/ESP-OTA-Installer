@@ -6,8 +6,9 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from installer.core.security_audit import redact_text
 
@@ -64,9 +65,15 @@ def find_pio_executable() -> str | None:
 def run_build_test(
     project_root: str | Path,
     environment: str | None = None,
-    timeout_seconds: int = 180,
+    timeout_seconds: int = 900,
+    line_cb: Callable[[str], None] | None = None,
+    proc_holder: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Run `pio run` as a post-install verification step when PlatformIO CLI is installed."""
+    """Run `pio run` as a post-install verification step, streaming each output line live.
+
+    - line_cb: receives every (redacted) output line in real time.
+    - proc_holder: dict where the running Popen is stored under "proc" so callers can cancel it.
+    """
     pio = find_pio_executable()
     if not pio:
         return {
@@ -81,38 +88,73 @@ def run_build_test(
     if environment:
         cmd.extend(["-e", environment])
 
+    def _emit(text: str) -> None:
+        if line_cb:
+            try:
+                line_cb(text)
+            except Exception:  # noqa: BLE001
+                pass
+
     try:
         kwargs: dict[str, Any] = {}
         if os.name == "nt" and hasattr(subprocess, "CREATE_NO_WINDOW"):
             kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
-        proc = subprocess.run(
+        _emit(f"$ {' '.join(cmd)}")
+        proc = subprocess.Popen(
             cmd,
             cwd=str(Path(project_root).resolve()),
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
             text=True,
-            timeout=timeout_seconds,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
             env=clean_subprocess_env(),
             **kwargs,
         )
-        combined = (proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")
-        sanitized = redact_text(combined).strip()
-        # Keep tail if output is huge
+        if proc_holder is not None:
+            proc_holder["proc"] = proc
+
+        timed_out = {"value": False}
+
+        def _watchdog() -> None:
+            try:
+                proc.wait(timeout=timeout_seconds)
+            except subprocess.TimeoutExpired:
+                timed_out["value"] = True
+                proc.kill()
+
+        threading.Thread(target=_watchdog, daemon=True).start()
+
+        collected: list[str] = []
+        assert proc.stdout is not None
+        for raw in proc.stdout:
+            line = redact_text(raw.rstrip("\r\n"))
+            collected.append(line)
+            _emit(line)
+        rc = proc.wait()
+        if proc_holder is not None:
+            proc_holder["proc"] = None
+
+        if timed_out["value"]:
+            msg = f"Build timed out after {timeout_seconds}s."
+            collected.append(msg)
+            _emit(msg)
+        cancelled = bool(proc_holder and proc_holder.get("cancelled"))
+        if cancelled:
+            collected.append("[EUFI] Compilação de teste cancelada pelo usuário.")
+            _emit(collected[-1])
+
+        sanitized = "\n".join(collected).strip()
         if len(sanitized) > 8000:
             sanitized = "...[truncated]...\n" + sanitized[-8000:]
         return {
             "executed": True,
-            "success": proc.returncode == 0,
-            "returncode": proc.returncode,
+            "success": rc == 0 and not timed_out["value"] and not cancelled,
+            "returncode": -1 if timed_out["value"] else rc,
             "command": " ".join(cmd),
             "output": sanitized,
-        }
-    except subprocess.TimeoutExpired:
-        return {
-            "executed": True,
-            "success": False,
-            "returncode": -1,
-            "command": " ".join(cmd),
-            "output": f"Build timed out after {timeout_seconds}s.",
+            "cancelled": cancelled,
         }
     except OSError as exc:
         return {

@@ -807,6 +807,8 @@ class InstallerEngine:
         overwrite_conflicts: bool = False,
         run_compile_test: bool = False,
         progress_cb: Callable[[int, str], None] | None = None,
+        log_cb: Callable[[str], None] | None = None,
+        proc_holder: dict[str, Any] | None = None,
     ) -> OperationReport:
         """Create mandatory backup, install modules idempotently, validate, and report."""
         def _progress(pct: int, msg: str) -> None:
@@ -969,7 +971,12 @@ class InstallerEngine:
             # Optional PlatformIO compile test
             if run_compile_test:
                 _progress(84, "Executando compilação de teste (pio run)...")
-                report.build_test = run_build_test(root, environment=project.selected_env or None)
+                report.build_test = run_build_test(
+                    root,
+                    environment=project.selected_env or None,
+                    line_cb=log_cb,
+                    proc_holder=proc_holder,
+                )
                 if report.build_test.get("executed") and not report.build_test.get("success"):
                     report.warnings.append(
                         "PlatformIO test build reported errors. Review build_test output or restore backup if needed."

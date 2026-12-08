@@ -34,6 +34,9 @@ class DesktopApi:
         self.initial_project = initial_project or ""
         self._window: Any = None
         self._install_lock = threading.Lock()
+        self._install_log: list[tuple[int, str]] = []
+        self._install_log_seq = 0
+        self._install_proc_holder: dict[str, Any] = {}
         self._install_state: dict[str, Any] = {
             "running": False,
             "progress": 0,
@@ -201,11 +204,32 @@ class DesktopApi:
                 "result": None,
                 "error": "",
             }
+            self._install_log = []
+            self._install_log_seq = 0
+            self._install_proc_holder = {}
+
+        def _log(line: str) -> None:
+            with self._install_lock:
+                self._install_log_seq += 1
+                self._install_log.append((self._install_log_seq, line))
+                if len(self._install_log) > 3000:
+                    self._install_log = self._install_log[-3000:]
+                low = line.lower()
+                if self._install_state["progress"] >= 84 and self._install_state["running"]:
+                    if "downloading" in low or "installing" in low:
+                        self._install_state["stage"] = f"Compilação de teste: {line.strip()[:90]}"
+                    elif line.startswith("Compiling "):
+                        self._install_state["progress"] = min(97, self._install_state["progress"] + 1)
+                        self._install_state["stage"] = "Compilação de teste: compilando firmware..."
+                    elif "linking" in low:
+                        self._install_state["progress"] = max(self._install_state["progress"], 97)
+                        self._install_state["stage"] = "Compilação de teste: linkando firmware..."
 
         def _on_progress(pct: int, stage: str) -> None:
             with self._install_lock:
                 self._install_state["progress"] = int(pct)
                 self._install_state["stage"] = str(stage)
+            _log(f"[EUFI] {pct}% — {stage}")
 
         def _worker() -> None:
             try:
@@ -217,6 +241,8 @@ class DesktopApi:
                     overwrite_conflicts=overwrite_conflicts,
                     run_compile_test=run_compile_test,
                     progress_cb=_on_progress,
+                    log_cb=_log,
+                    proc_holder=self._install_proc_holder,
                 )
                 with self._install_lock:
                     self._install_state["running"] = False
@@ -236,9 +262,23 @@ class DesktopApi:
         threading.Thread(target=_worker, daemon=True).start()
         return {"ok": True}
 
-    def poll_install_progress(self) -> dict[str, Any]:
+    def poll_install_progress(self, since_seq: int = 0) -> dict[str, Any]:
         with self._install_lock:
-            return {"ok": True, **self._install_state}
+            lines = [txt for seq, txt in self._install_log if seq > int(since_seq)]
+            return {
+                "ok": True,
+                **self._install_state,
+                "log_seq": self._install_log_seq,
+                "log_lines": lines,
+            }
+
+    def cancel_install_build(self) -> dict[str, Any]:
+        proc = self._install_proc_holder.get("proc")
+        if proc is not None and proc.poll() is None:
+            self._install_proc_holder["cancelled"] = True
+            proc.kill()
+            return {"ok": True}
+        return {"ok": False, "error": "Nenhuma compilação de teste em execução."}
 
     def delete_project_backup(self, project_path: str, backup_id: str) -> dict[str, Any]:
         try:

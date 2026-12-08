@@ -22,6 +22,7 @@
     pioTimer: null,
     pioLastAction: "",
     installTimer: null,
+    installLogSeq: 0,
     serialSeq: 0,
     serialConnected: false,
     serialTimer: null,
@@ -443,6 +444,12 @@
     btn.disabled = true;
     btn.textContent = "Instalando...";
     updateInstallProgress(5, "Iniciando instalação...", "active");
+    state.installLogSeq = 0;
+    $("installLogConsole").textContent = "";
+    if ($("chkCompileTest").checked) {
+      $("installLogBox").style.display = "block";
+      $("btnToggleInstallLog").textContent = "Ocultar log ▴";
+    }
 
     const startRes = await api().start_install_async(
       state.projectPath,
@@ -461,8 +468,16 @@
 
     if (state.installTimer) clearInterval(state.installTimer);
     state.installTimer = setInterval(async () => {
-      const st = await api().poll_install_progress();
+      const st = await api().poll_install_progress(state.installLogSeq);
       if (!st.ok) return;
+      if (st.log_lines && st.log_lines.length) {
+        const el = $("installLogConsole");
+        el.textContent += (el.textContent ? "\n" : "") + st.log_lines.join("\n");
+        el.scrollTop = el.scrollHeight;
+        state.installLogSeq = st.log_seq;
+      }
+      $("btnCancelInstallBuild").style.display =
+        st.running && st.progress >= 84 ? "inline-block" : "none";
       if (st.running) {
         updateInstallProgress(st.progress, st.stage, "active");
         return;
@@ -923,6 +938,25 @@
   $("btnRefreshPreview").onclick = generatePreview;
   $("chkOverwriteConflicts").onchange = generatePreview;
   $("btnConfirmInstall").onclick = confirmInstall;
+  $("btnToggleInstallLog").onclick = () => {
+    const box = $("installLogBox");
+    const show = box.style.display === "none";
+    box.style.display = show ? "block" : "none";
+    $("btnToggleInstallLog").textContent = show
+      ? "Ocultar log ▴"
+      : "Ver log da instalação / compilação ▾";
+    if (show) {
+      const el = $("installLogConsole");
+      el.scrollTop = el.scrollHeight;
+    }
+  };
+  $("btnCopyInstallLog").onclick = () =>
+    copyText($("installLogConsole").textContent, $("btnCopyInstallLog"));
+  $("btnCancelInstallBuild").onclick = async () => {
+    if (!confirm("Cancelar a compilação de teste? Os módulos já instalados serão mantidos.")) return;
+    const r = await api().cancel_install_build();
+    if (!r.ok) toast(r.error, "warn");
+  };
   $("btnRefreshBackups").onclick = () => analyzeProject(state.projectPath, state.selectedEnv);
   $("btnPruneBackups").onclick = async () => {
     if (!state.projectPath) return;

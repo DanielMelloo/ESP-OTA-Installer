@@ -167,6 +167,17 @@
             <div class="progress-track">
               <div id="installProgressFill" class="progress-fill active" style="width:0%"></div>
             </div>
+            <div class="row" style="margin-top:8px">
+              <button type="button" class="btn btn-ghost" id="btnToggleInstallLog" style="padding:4px 10px;font-size:0.8rem">Ver log da instalação / compilação ▾</button>
+              <button type="button" class="btn btn-danger" id="btnCancelInstallBuild" style="padding:4px 10px;font-size:0.8rem;display:none">Cancelar compilação de teste</button>
+            </div>
+            <div class="copyable-box" id="installLogBox" style="display:none">
+              <div class="box-toolbar">
+                <span class="box-label">Log ao vivo (EUFI + PlatformIO CLI)</span>
+                <button class="btn-copy-top" id="btnCopyInstallLog" type="button">Copiar</button>
+              </div>
+              <pre class="terminal" id="installLogConsole"></pre>
+            </div>
           </div>
 
           <div class="install-bar">
