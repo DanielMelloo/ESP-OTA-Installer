@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 from typing import Iterable
 
-from installer.core.paths import resource_path
+from installer.core.paths import PathValidationError, resolve_inside, resource_path, validate_relative_path
 from installer.core.security_audit import sha256_file
 from installer.models.package import (
     CompatibilitySpec,
@@ -87,8 +87,30 @@ def _parse_manifest(manifest_path: Path) -> ModuleManifest:
             "Third-party package: treat as untrusted until reviewed. Inspect all planned file changes before installing."
         )
 
+    seen_targets: set[str] = set()
     for fspec in files:
-        src_path = (pkg_dir / fspec.source).resolve()
+        # Validate target path syntax (must be strictly relative, no traversal/absolute/UNC/drive)
+        try:
+            norm_target = "/".join(validate_relative_path(fspec.target))
+        except PathValidationError as exc:
+            verified = False
+            verification_warnings.append(f"Invalid manifest target '{fspec.target}': {exc}")
+            continue
+
+        norm_target_key = norm_target.lower()
+        if norm_target_key in seen_targets:
+            verified = False
+            verification_warnings.append(f"Duplicate target path in manifest: '{fspec.target}'")
+        seen_targets.add(norm_target_key)
+
+        # Validate source path is strictly confined inside pkg_dir (and reject external symlinks)
+        try:
+            src_path = resolve_inside(pkg_dir, fspec.source)
+        except PathValidationError as exc:
+            verified = False
+            verification_warnings.append(f"Invalid manifest source '{fspec.source}': {exc}")
+            continue
+
         if not src_path.is_file():
             verified = False
             verification_warnings.append(f"Missing package file: {fspec.source}")

@@ -15,6 +15,7 @@ from installer.core.catalog import ModuleCatalog
 from installer.core.detector import detect_project
 from installer.core.diagnostics import diagnose_project
 from installer.core.file_lock import check_file_writable
+from installer.core.paths import PathValidationError, resolve_inside, validate_relative_path
 from installer.core.platformio_runner import run_build_test
 from installer.core.security_audit import redact_data, redact_text, sha256_bytes, sha256_file
 from installer.core.source_patcher import inject_eufi_into_source, strip_eufi_from_source
@@ -514,10 +515,55 @@ class InstallerEngine:
                     build_flags.append(flag)
 
         tracked = self._tracked_hashes(state)
+        claimed_targets: dict[str, str] = {}  # normalized lower rel_target -> owner module_id
 
         # Evaluate package files
         def _evaluate_target(rel_target: str, new_bytes: bytes, module_id: str) -> None:
-            target_path = root / rel_target
+            # Strict path confinement (never bypassable by overwrite_conflicts)
+            try:
+                norm_parts = validate_relative_path(rel_target)
+                target_path = resolve_inside(root, rel_target)
+            except PathValidationError as exc:
+                conflicts.append(
+                    ConflictItem(
+                        path=str(rel_target),
+                        module_id=module_id,
+                        reason=f"Unsafe target path rejected ({exc.code}): {exc}",
+                        resolution_hint="Package target must stay strictly inside the project root without traversal or external symlinks.",
+                    )
+                )
+                actions.append(
+                    PlannedFileAction(
+                        path=str(rel_target),
+                        action="conflict",
+                        module_id=module_id,
+                        reason=f"Invalid target path: {exc}",
+                    )
+                )
+                return
+
+            norm_key = "/".join(norm_parts).lower()
+            if norm_key in claimed_targets:
+                prev_owner = claimed_targets[norm_key]
+                conflicts.append(
+                    ConflictItem(
+                        path=rel_target,
+                        module_id=module_id,
+                        reason=f"Duplicate managed target path collision with '{prev_owner}'.",
+                        resolution_hint="Remove or fix conflicting package file target.",
+                    )
+                )
+                actions.append(
+                    PlannedFileAction(
+                        path=rel_target,
+                        action="conflict",
+                        module_id=module_id,
+                        reason=f"Duplicate target collision with '{prev_owner}'.",
+                    )
+                )
+                return
+            claimed_targets[norm_key] = module_id
+
             new_hash = sha256_bytes(new_bytes)
             if not target_path.exists():
                 actions.append(
@@ -650,7 +696,26 @@ class InstallerEngine:
         for m in manifests:
             pkg_dir = Path(m.package_dir)
             for fspec in m.files:
-                src_path = pkg_dir / fspec.source
+                try:
+                    src_path = resolve_inside(pkg_dir, fspec.source)
+                except PathValidationError as exc:
+                    conflicts.append(
+                        ConflictItem(
+                            path=str(fspec.source),
+                            module_id=m.id,
+                            reason=f"Unsafe package source path rejected ({exc.code}): {exc}",
+                            resolution_hint="Package source files must stay strictly inside the package directory.",
+                        )
+                    )
+                    actions.append(
+                        PlannedFileAction(
+                            path=str(fspec.target),
+                            action="conflict",
+                            module_id=m.id,
+                            reason=f"Invalid source path: {exc}",
+                        )
+                    )
+                    continue
                 if not src_path.is_file():
                     conflicts.append(
                         ConflictItem(
@@ -730,8 +795,19 @@ class InstallerEngine:
 
         # Evaluate non-destructive auto-injection in main source file (e.g. src/main.cpp)
         if project.has_main_source and project.main_source_path:
-            main_path = root / project.main_source_path
-            if main_path.is_file():
+            try:
+                main_path = resolve_inside(root, project.main_source_path)
+            except PathValidationError as exc:
+                conflicts.append(
+                    ConflictItem(
+                        path=str(project.main_source_path),
+                        module_id="eufi-core",
+                        reason=f"Unsafe main source path ({exc.code}): {exc}",
+                        resolution_hint="Main source file must reside inside the project directory.",
+                    )
+                )
+                main_path = None
+            if main_path is not None and main_path.is_file():
                 old_main = main_path.read_text(encoding="utf-8", errors="replace")
                 new_main, src_warnings = inject_eufi_into_source(old_main)
                 warnings.extend(src_warnings)
@@ -893,8 +969,8 @@ class InstallerEngine:
                 pkg_dir = Path(m.package_dir)
                 mod_files: dict[str, str] = {}
                 for fspec in m.files:
-                    src = pkg_dir / fspec.source
-                    dst = root / fspec.target
+                    src = resolve_inside(pkg_dir, fspec.source)
+                    dst = resolve_inside(root, fspec.target)
                     data = src.read_bytes()
                     new_hash = sha256_bytes(data)
                     if dst.exists() and sha256_file(dst) == new_hash:
@@ -922,7 +998,7 @@ class InstallerEngine:
             generated = self._compute_generated_files(manifests, plan.options)
             new_gen_hashes: dict[str, str] = {}
             for rel_target, data in generated.items():
-                dst = root / rel_target
+                dst = resolve_inside(root, rel_target)
                 new_hash = sha256_bytes(data)
                 if dst.exists() and sha256_file(dst) == new_hash:
                     report.skipped_files.append(rel_target)
@@ -966,7 +1042,7 @@ class InstallerEngine:
 
             # Non-destructively inject EUFI hooks into user main source (src/main.cpp)
             if project.has_main_source and project.main_source_path:
-                main_path = root / project.main_source_path
+                main_path = resolve_inside(root, project.main_source_path)
                 if main_path.is_file():
                     old_main = main_path.read_text(encoding="utf-8", errors="replace")
                     new_main, src_warnings = inject_eufi_into_source(old_main)
@@ -1053,11 +1129,43 @@ class InstallerEngine:
             report.finished_at = _utc_now()
             return report
 
+        # Pre-flight validation of all persisted paths in state.json (prevent tampered state deleting external files)
+        path_errors: list[str] = []
+        for mid in sorted(target_ids):
+            rec_check = state.modules.get(mid)
+            if not rec_check:
+                continue
+            for rel_path in rec_check.managed_files:
+                try:
+                    resolve_inside(root, rel_path)
+                except PathValidationError as exc:
+                    path_errors.append(
+                        f"Tampered/unsafe path in state.json for '{mid}' ({exc.code}): {exc}"
+                    )
+        for rel_path in state.generated_files:
+            try:
+                resolve_inside(root, rel_path)
+            except PathValidationError as exc:
+                path_errors.append(
+                    f"Tampered/unsafe generated path in state.json ({exc.code}): {exc}"
+                )
+        if path_errors:
+            report.errors.extend(path_errors)
+            report.finished_at = _utc_now()
+            return report
+
         # Pre-flight lock check before uninstalling
         lock_errors: list[str] = []
         for check_rel in [project.config_file, project.main_source_path]:
-            if check_rel and (root / check_rel).is_file():
-                ok_w, reason_w = check_file_writable(root / check_rel)
+            if not check_rel:
+                continue
+            try:
+                check_path = resolve_inside(root, check_rel)
+            except PathValidationError as exc:
+                lock_errors.append(f"Unsafe project path '{check_rel}': {exc}")
+                continue
+            if check_path.is_file():
+                ok_w, reason_w = check_file_writable(check_path)
                 if not ok_w:
                     lock_errors.append(f"Arquivo bloqueado/aberto '{check_rel}': {reason_w}")
         if lock_errors:
@@ -1072,7 +1180,7 @@ class InstallerEngine:
             for mid in sorted(target_ids):
                 rec = state.modules.pop(mid)
                 for rel_path, expected_hash in rec.managed_files.items():
-                    fpath = root / rel_path
+                    fpath = resolve_inside(root, rel_path)
                     if not fpath.is_file():
                         continue
                     actual_hash = sha256_file(fpath)
@@ -1089,7 +1197,7 @@ class InstallerEngine:
             if not remaining_ids:
                 # Remove all generated EUFI files cleanly
                 for rel_path, expected_hash in list(state.generated_files.items()):
-                    fpath = root / rel_path
+                    fpath = resolve_inside(root, rel_path)
                     if fpath.is_file():
                         if sha256_file(fpath) == expected_hash or force_modified:
                             fpath.unlink()
@@ -1101,12 +1209,12 @@ class InstallerEngine:
                 state.generated_files.clear()
 
                 # Clean up empty lib/eufi directory
-                eufi_lib = root / "lib" / "eufi"
+                eufi_lib = resolve_inside(root, "lib/eufi")
                 if eufi_lib.is_dir() and not any(eufi_lib.iterdir()):
                     eufi_lib.rmdir()
 
                 # Remove managed lines from platformio.ini
-                ini_path = root / "platformio.ini"
+                ini_path = resolve_inside(root, "platformio.ini")
                 if ini_path.is_file():
                     old_ini = ini_path.read_text(encoding="utf-8", errors="replace")
                     new_ini = _strip_eufi_managed_lines(old_ini)
@@ -1116,7 +1224,7 @@ class InstallerEngine:
 
                 # Remove only EUFI-managed injected lines from user main source
                 if project.has_main_source and project.main_source_path:
-                    main_path = root / project.main_source_path
+                    main_path = resolve_inside(root, project.main_source_path)
                     if main_path.is_file():
                         old_main = main_path.read_text(encoding="utf-8", errors="replace")
                         new_main = strip_eufi_from_source(old_main)
@@ -1138,14 +1246,14 @@ class InstallerEngine:
                 # Remove obsolete generated files (e.g., EufiWebAssets.h when web-dashboard removed)
                 for old_rel, old_hash in list(state.generated_files.items()):
                     if old_rel not in new_generated:
-                        fpath = root / old_rel
+                        fpath = resolve_inside(root, old_rel)
                         if fpath.is_file() and (sha256_file(fpath) == old_hash or force_modified):
                             fpath.unlink()
                             report.removed_files.append(old_rel)
 
                 new_gen_hashes: dict[str, str] = {}
                 for rel_path, data in new_generated.items():
-                    dst = root / rel_path
+                    dst = resolve_inside(root, rel_path)
                     dst.parent.mkdir(parents=True, exist_ok=True)
                     dst.write_bytes(data)
                     new_gen_hashes[rel_path] = sha256_bytes(data)
@@ -1153,7 +1261,7 @@ class InstallerEngine:
                 state.generated_files = new_gen_hashes
 
                 # Re-patch platformio.ini with remaining deps/flags
-                ini_path = root / "platformio.ini"
+                ini_path = resolve_inside(root, "platformio.ini")
                 if ini_path.is_file() and (state.selected_env or project.selected_env):
                     env_name = state.selected_env or project.selected_env
                     deps: list[str] = []
@@ -1181,7 +1289,7 @@ class InstallerEngine:
 
             # Non-destructively inject EUFI hooks into user main source (src/main.cpp)
             if project.has_main_source and project.main_source_path:
-                main_path = root / project.main_source_path
+                main_path = resolve_inside(root, project.main_source_path)
                 if main_path.is_file():
                     old_main = main_path.read_text(encoding="utf-8", errors="replace")
                     new_main, src_warnings = inject_eufi_into_source(old_main)

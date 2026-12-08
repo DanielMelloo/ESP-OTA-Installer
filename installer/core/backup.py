@@ -9,6 +9,7 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+from installer.core.paths import PathValidationError, resolve_inside
 from installer.models.state import BackupRecord
 
 EXCLUDED_DIRS = {".git", ".pio", ".vscode", "__pycache__", "node_modules"}
@@ -114,12 +115,17 @@ def restore_backup(project_root: str | Path, backup_id: str) -> BackupRecord:
     if not archive.is_file():
         raise FileNotFoundError(f"Backup archive missing: {archive}")
 
-    # Validate archive paths first to prevent Zip Slip
+    # Validate archive paths strictly with resolve_inside() to prevent Zip Slip / traversal
     with zipfile.ZipFile(archive, "r") as zf:
-        for member in zf.namelist():
-            target = (root / member).resolve()
-            if not str(target).startswith(str(root)):
-                raise ValueError(f"Unsafe path in backup archive: {member}")
+        for info in zf.infolist():
+            member = info.filename
+            if member.endswith("/") or member.endswith("\\"):
+                # Validate directory entry path without trailing slash
+                stripped = member.rstrip("/\\")
+                if stripped:
+                    resolve_inside(root, stripped)
+                continue
+            resolve_inside(root, member)
 
     # Remove non-excluded files currently in project root so files created after backup are cleaned up
     for dirpath, dirnames, filenames in os.walk(root, topdown=False):
