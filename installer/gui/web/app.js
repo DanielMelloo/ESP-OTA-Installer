@@ -40,6 +40,47 @@
     $("toastArea").innerHTML = `<div class="toast ${kind}">${esc(msg)}</div>`;
   }
 
+  async function copyText(text, btnEl = null) {
+    const payload = String(text ?? "");
+    let copied = false;
+    try {
+      if (window.pywebview?.api?.copy_to_clipboard) {
+        const res = await api().copy_to_clipboard(payload);
+        copied = Boolean(res?.ok);
+      }
+    } catch (_) {}
+    if (!copied && navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(payload);
+        copied = true;
+      } catch (_) {}
+    }
+    if (!copied) {
+      const ta = document.createElement("textarea");
+      ta.value = payload;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      copied = document.execCommand("copy");
+      document.body.removeChild(ta);
+    }
+    if (btnEl && copied) {
+      const prev = btnEl.dataset.origLabel || btnEl.textContent;
+      btnEl.dataset.origLabel = prev;
+      btnEl.textContent = "Copiado ✓";
+      btnEl.classList.add("copied");
+      clearTimeout(btnEl._copyTimer);
+      btnEl._copyTimer = setTimeout(() => {
+        btnEl.textContent = prev;
+        btnEl.classList.remove("copied");
+      }, 1500);
+    }
+    if (!copied) {
+      toast("Não foi possível copiar para a área de transferência.", "warn");
+    }
+  }
+
   function switchTab(tabId) {
     document.querySelectorAll(".step-btn").forEach((b) => {
       b.classList.toggle("active", b.dataset.tab === tabId);
@@ -175,7 +216,10 @@
             </select></div>`;
             }
             return `<div class="opt-row"><span title="${esc(o.description)}">${esc(o.label)}</span>
-          <input type="${o.option_type === "int" ? "number" : "text"}" data-opt-mod="${esc(m.id)}" data-opt-key="${esc(o.key)}" value="${esc(cur)}" /></div>`;
+          <div class="opt-input-wrap">
+            <input type="${o.option_type === "int" ? "number" : "text"}" data-opt-mod="${esc(m.id)}" data-opt-key="${esc(o.key)}" value="${esc(cur)}" />
+            <button type="button" class="btn-copy-mini" data-copy-opt-mod="${esc(m.id)}" data-copy-opt-key="${esc(o.key)}" title="Copiar valor">Copiar</button>
+          </div></div>`;
           })
           .join("");
 
@@ -218,6 +262,15 @@
         const val = el.type === "number" ? Number(el.value) : el.value;
         state.moduleOptions[mid] = state.moduleOptions[mid] || {};
         state.moduleOptions[mid][key] = val;
+      };
+    });
+
+    grid.querySelectorAll("button[data-copy-opt-mod]").forEach((btn) => {
+      btn.onclick = () => {
+        const mid = btn.dataset.copyOptMod;
+        const key = btn.dataset.copyOptKey;
+        const inp = grid.querySelector(`input[data-opt-mod="${CSS.escape(mid)}"][data-opt-key="${CSS.escape(key)}"]`);
+        copyText(inp ? inp.value : "", btn);
       };
     });
 
@@ -290,16 +343,29 @@
 
     $("previewActionsList").innerHTML = (plan.file_actions || [])
       .map(
-        (a) => `
+        (a, idx) => `
       <div class="action-row">
         <div class="action-head">
           <div><code>${esc(a.path)}</code> <span class="muted">(${esc(a.reason)})</span></div>
           <span class="badge ${a.action === "conflict" ? "err" : a.action === "skip" ? "" : "info"}">${esc(a.action.toUpperCase())}</span>
         </div>
-        ${a.diff_preview ? `<pre class="code-block">${esc(a.diff_preview)}</pre>` : ""}
+        ${
+          a.diff_preview
+            ? `<div class="copyable-box"><button type="button" class="btn-copy-float" data-copy-diff="${idx}">Copiar</button><pre class="code-block" id="diffBox-${idx}">${esc(a.diff_preview)}</pre></div>`
+            : ""
+        }
       </div>`
       )
       .join("");
+
+    $("previewActionsList")
+      .querySelectorAll("button[data-copy-diff]")
+      .forEach((btn) => {
+        btn.onclick = () => {
+          const box = $(`diffBox-${btn.dataset.copyDiff}`);
+          copyText(box ? box.textContent : "", btn);
+        };
+      });
 
     $("btnConfirmInstall").disabled = !plan.can_proceed;
   }
@@ -363,9 +429,15 @@
     if (r.build_test) {
       const bt = r.build_test;
       html += `<div class="toast ${bt.success ? "ok" : "warn"}"><strong>Teste de compilação:</strong> ${bt.executed ? (bt.success ? "SUCESSO" : "FALHOU") : esc(bt.reason)}</div>`;
-      if (bt.output) html += `<pre class="code-block">${esc(bt.output)}</pre>`;
+      if (bt.output) {
+        html += `<div class="copyable-box"><button type="button" class="btn-copy-float" id="btnCopyBuildReport">Copiar</button><pre class="code-block" id="buildReportOutput">${esc(bt.output)}</pre></div>`;
+      }
     }
     $("reportDetails").innerHTML = html;
+    if ($("btnCopyBuildReport")) {
+      $("btnCopyBuildReport").onclick = () =>
+        copyText($("buildReportOutput").textContent, $("btnCopyBuildReport"));
+    }
     $("autoInjectNote").style.display =
       r.operation === "install" && r.success ? "block" : "none";
   }
@@ -630,6 +702,22 @@
   document.querySelectorAll(".step-btn").forEach((b) => {
     b.onclick = () => switchTab(b.dataset.tab);
   });
+  $("btnCopyProjectPath").onclick = () =>
+    copyText($("projectPathInput").value, $("btnCopyProjectPath"));
+  $("btnCopyDiagnostics").onclick = () => {
+    const items = state.analysis?.diagnostics?.items || [];
+    const txt = items
+      .map((i) => `[${i.severity.toUpperCase()}] ${i.title}: ${i.message}${i.recommendation ? ` | Recomendação: ${i.recommendation}` : ""}`)
+      .join("\n");
+    copyText(txt, $("btnCopyDiagnostics"));
+  };
+  $("btnCopyPioConsole").onclick = () =>
+    copyText($("pioConsole").textContent, $("btnCopyPioConsole"));
+  $("btnCopySerialConsole").onclick = () =>
+    copyText($("serialConsole").textContent, $("btnCopySerialConsole"));
+  $("btnCopySerialInput").onclick = () =>
+    copyText($("serialSendInput").value, $("btnCopySerialInput"));
+
   $("btnBrowse").onclick = pickFolder;
   $("btnEmptyBrowse").onclick = pickFolder;
   $("btnLoadSample").onclick = loadSample;

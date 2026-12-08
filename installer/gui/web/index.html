@@ -16,7 +16,10 @@
       </div>
     </div>
     <div class="project-bar">
-      <input type="text" id="projectPathInput" placeholder="Selecione a pasta de um projeto PlatformIO ESP32..." />
+      <div class="input-with-copy">
+        <input type="text" id="projectPathInput" placeholder="Selecione a pasta de um projeto PlatformIO ESP32..." />
+        <button class="btn-copy-inline" id="btnCopyProjectPath" type="button" title="Copiar caminho do projeto">Copiar</button>
+      </div>
       <button class="btn btn-secondary" id="btnBrowse">Escolher Pasta</button>
       <button class="btn btn-ghost" id="btnLoadSample" title="Carregar projeto de exemplo incluído">Exemplo</button>
       <button class="btn btn-primary" id="btnAnalyze">Analisar</button>
@@ -111,7 +114,10 @@
           <div class="card">
             <div class="card-head">
               <h3>Diagnóstico de Compatibilidade & Segurança</h3>
-              <button class="btn btn-primary" id="btnGoModules">Escolher Módulos →</button>
+              <div class="row">
+                <button class="btn btn-secondary" id="btnCopyDiagnostics">Copiar Diagnóstico</button>
+                <button class="btn btn-primary" id="btnGoModules">Escolher Módulos →</button>
+              </div>
             </div>
             <div id="diagnosticsList" class="diag-list"></div>
           </div>
@@ -216,7 +222,10 @@
             <button class="btn btn-danger" id="btnPioCancel" style="display:none">Cancelar</button>
           </div>
 
-          <pre class="terminal" id="pioConsole">Pronto para compilar ou gravar no ESP32.</pre>
+          <div class="copyable-box">
+            <button class="btn-copy-float" id="btnCopyPioConsole" type="button" title="Copiar log do PlatformIO">Copiar</button>
+            <pre class="terminal" id="pioConsole">Pronto para compilar ou gravar no ESP32.</pre>
+          </div>
         </div>
 
         <div class="card">
@@ -252,10 +261,16 @@
             </label>
           </div>
 
-          <pre class="terminal terminal-serial" id="serialConsole">Monitor serial desconectado.</pre>
+          <div class="copyable-box">
+            <button class="btn-copy-float" id="btnCopySerialConsole" type="button" title="Copiar log do Monitor Serial">Copiar</button>
+            <pre class="terminal terminal-serial" id="serialConsole">Monitor serial desconectado.</pre>
+          </div>
 
           <form id="serialSendForm" class="serial-send-row">
-            <input type="text" id="serialSendInput" placeholder="Enviar comando via serial (Enter)..." />
+            <div class="input-with-copy">
+              <input type="text" id="serialSendInput" placeholder="Enviar comando via serial (Enter)..." />
+              <button class="btn-copy-inline" id="btnCopySerialInput" type="button" title="Copiar comando digitado">Copiar</button>
+            </div>
             <button type="submit" class="btn btn-secondary">Enviar</button>
           </form>
         </div>

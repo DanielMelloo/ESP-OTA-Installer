@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import sys
 import webbrowser
 from pathlib import Path
@@ -235,6 +236,32 @@ class DesktopApi:
         webbrowser.open(url)
         return {"ok": True}
 
+    def copy_to_clipboard(self, text: str) -> dict[str, Any]:
+        """Copy text reliably to the OS clipboard (works even on file:// WebView2 origins)."""
+        payload = str(text or "")
+        try:
+            if sys.platform == "win32":
+                kwargs: dict[str, Any] = {}
+                if hasattr(subprocess, "CREATE_NO_WINDOW"):
+                    kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+                # Use PowerShell Set-Clipboard via stdin to preserve UTF-8 accents/newlines accurately
+                subprocess.run(
+                    [
+                        "powershell",
+                        "-NoProfile",
+                        "-Command",
+                        "[Console]::InputEncoding = [System.Text.Encoding]::UTF8; $t = [Console]::In.ReadToEnd(); Set-Clipboard -Value $t",
+                    ],
+                    input=payload.encode("utf-8"),
+                    check=True,
+                    timeout=5,
+                    **kwargs,
+                )
+                return {"ok": True}
+            return {"ok": False, "error": "Native clipboard fallback only configured for Windows."}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": str(exc)}
+
 
 def launch_gui(initial_project: str | None = None) -> None:
     """Start the PyWebView desktop window."""
@@ -256,6 +283,7 @@ def launch_gui(initial_project: str | None = None) -> None:
         width=1260,
         height=850,
         min_size=(960, 660),
+        text_select=True,
     )
     api.attach_window(window)
     window.events.closing += api.shutdown

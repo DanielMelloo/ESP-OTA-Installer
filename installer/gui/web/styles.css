@@ -23,6 +23,16 @@ body {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  user-select: text;
+  -webkit-user-select: text;
+}
+button, .step-btn {
+  user-select: none;
+  -webkit-user-select: none;
+}
+pre, code, input, textarea, .terminal, .code-block, .diag-item, .meta-item, .toast, .backup-row {
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .app-header {
@@ -317,4 +327,94 @@ body {
   border-radius: 8px;
   padding: 8px 12px;
   font-size: 0.86rem;
+}
+
+.input-with-copy {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1;
+}
+.input-with-copy input {
+  width: 100%;
+  padding-right: 70px !important;
+}
+.btn-copy-inline {
+  position: absolute;
+  right: 5px;
+  top: 50%;
+  transform: translateY(-50%);
+  background: var(--card);
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 3px 8px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.btn-copy-inline:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.btn-copy-inline.copied,
+.btn-copy-float.copied {
+  color: #86efac;
+  border-color: rgba(34, 197, 94, 0.55);
+  background: rgba(34, 197, 94, 0.16);
+}
+
+.copyable-box {
+  position: relative;
+  margin-top: 8px;
+}
+.copyable-box > .terminal,
+.copyable-box > .code-block {
+  margin-top: 0;
+  padding-right: 78px;
+}
+.btn-copy-float {
+  position: absolute;
+  top: 8px;
+  right: 10px;
+  z-index: 4;
+  background: rgba(23, 34, 56, 0.92);
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 3px 9px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.btn-copy-float:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.opt-input-wrap {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.opt-input-wrap input {
+  width: 112px;
+}
+.btn-copy-mini {
+  background: var(--card);
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px 7px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.btn-copy-mini:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.btn-copy-mini.copied {
+  color: #86efac;
+  border-color: rgba(34, 197, 94, 0.55);
 }
