@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 from typing import Iterable
 
+from installer.core.paths import resource_path
 from installer.core.security_audit import sha256_file
 from installer.models.package import (
     CompatibilitySpec,
@@ -20,8 +21,8 @@ from installer.models.project import ProjectInfo
 
 
 def default_packages_dir() -> Path:
-    """Return the built-in packages directory bundled with EUFI."""
-    return Path(__file__).resolve().parents[2] / "packages"
+    """Return the built-in packages directory bundled with EUFI (dev or PyInstaller)."""
+    return resource_path("packages")
 
 
 def _parse_manifest(manifest_path: Path) -> ModuleManifest:

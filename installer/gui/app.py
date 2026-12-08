@@ -18,6 +18,7 @@ from installer.core.device_manager import (
 )
 from installer.core.diagnostics import diagnose_project
 from installer.core.engine import InstallerEngine, load_project_state
+from installer.core.paths import resource_path, runtime_dir
 
 
 class DesktopApi:
@@ -40,15 +41,18 @@ class DesktopApi:
             self.pio_runner.cancel()
 
     def get_app_meta(self) -> dict[str, Any]:
-        repo_root = Path(__file__).resolve().parents[2]
-        sandbox_dir = repo_root / "sandbox" / "esp32-test-project"
-        sample_dir = repo_root / "examples" / "esp32-pio-sample"
-        chosen = sandbox_dir if sandbox_dir.is_dir() else sample_dir
+        candidates = [
+            runtime_dir() / "sandbox" / "esp32-test-project",
+            Path.cwd() / "sandbox" / "esp32-test-project",
+            runtime_dir() / "examples" / "esp32-pio-sample",
+            Path.cwd() / "examples" / "esp32-pio-sample",
+        ]
+        chosen = next((p for p in candidates if p.is_dir()), None)
         return {
             "app_name": __app_name__,
             "version": __version__,
             "initial_project": self.initial_project,
-            "sample_project": str(chosen) if chosen.is_dir() else "",
+            "sample_project": str(chosen) if chosen else "",
         }
 
     def select_project_folder(self) -> dict[str, Any]:
@@ -241,7 +245,7 @@ def launch_gui(initial_project: str | None = None) -> None:
             "pywebview is required to run the desktop GUI. Install it with: pip install pywebview"
         ) from exc
 
-    web_dir = Path(__file__).resolve().parent / "web"
+    web_dir = resource_path("installer", "gui", "web")
     index_html = (web_dir / "index.html").resolve()
     api = DesktopApi(initial_project=initial_project)
 

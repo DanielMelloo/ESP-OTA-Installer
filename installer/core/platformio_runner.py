@@ -52,6 +52,9 @@ def run_build_test(
         cmd.extend(["-e", environment])
 
     try:
+        kwargs: dict[str, Any] = {}
+        if os.name == "nt" and hasattr(subprocess, "CREATE_NO_WINDOW"):
+            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
         proc = subprocess.run(
             cmd,
             cwd=str(Path(project_root).resolve()),
@@ -59,6 +62,7 @@ def run_build_test(
             text=True,
             timeout=timeout_seconds,
             env=os.environ.copy(),
+            **kwargs,
         )
         combined = (proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")
         sanitized = redact_text(combined).strip()

@@ -151,6 +151,9 @@ class StreamingPioRunner:
             try:
                 env = os.environ.copy()
                 env["PYTHONUNBUFFERED"] = "1"
+                popen_kwargs: dict[str, Any] = {}
+                if os.name == "nt" and hasattr(subprocess, "CREATE_NO_WINDOW"):
+                    popen_kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
                 proc = subprocess.Popen(
                     cmd,
                     stdout=subprocess.PIPE,
@@ -160,6 +163,7 @@ class StreamingPioRunner:
                     errors="replace",
                     bufsize=1,
                     env=env,
+                    **popen_kwargs,
                 )
                 with self._lock:
                     self._proc = proc
