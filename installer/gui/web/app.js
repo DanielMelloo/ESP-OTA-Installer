@@ -21,6 +21,7 @@
     pioSeq: 0,
     pioTimer: null,
     pioLastAction: "",
+    installTimer: null,
     serialSeq: 0,
     serialConnected: false,
     serialTimer: null,
@@ -408,35 +409,91 @@
     $("btnConfirmInstall").disabled = !plan.can_proceed;
   }
 
+  function formatElapsed(sec) {
+    const s = Math.max(0, Number(sec) || 0);
+    const mm = String(Math.floor(s / 60)).padStart(2, "0");
+    const ss = String(s % 60).padStart(2, "0");
+    return `${mm}:${ss}`;
+  }
+
+  function updateInstallProgress(pct, stage, status = "active") {
+    const box = $("installProgressBox");
+    box.style.display = "block";
+    $("installProgressStage").textContent = stage || "Instalando...";
+    $("installProgressPct").textContent = `${Math.round(pct || 0)}%`;
+    const fill = $("installProgressFill");
+    fill.style.width = `${Math.max(3, Math.min(100, Number(pct) || 0))}%`;
+    fill.className = `progress-fill ${status}`;
+  }
+
+  function updatePioProgress(pct, stage, elapsedSec, status = "active") {
+    const box = $("pioProgressBox");
+    box.style.display = "block";
+    $("pioProgressStage").textContent = stage || "Executando...";
+    $("pioProgressPct").textContent = `${Math.round(pct || 0)}%`;
+    $("pioProgressElapsed").textContent = formatElapsed(elapsedSec);
+    const fill = $("pioProgressFill");
+    fill.style.width = `${Math.max(3, Math.min(100, Number(pct) || 0))}%`;
+    fill.className = `progress-fill ${status}`;
+  }
+
   async function confirmInstall() {
     if (!state.projectPath) return;
     const btn = $("btnConfirmInstall");
     btn.disabled = true;
     btn.textContent = "Instalando...";
-    try {
-      const res = await api().run_install(
-        state.projectPath,
-        Array.from(state.selectedModules),
-        state.moduleOptions,
-        state.selectedEnv || null,
-        $("chkOverwriteConflicts").checked,
-        $("chkCompileTest").checked
-      );
-      if (!res.ok) return toast(`Erro: ${res.error}`, "err");
-      state.lastReport = res.report;
-      await analyzeProject(state.projectPath, state.selectedEnv);
-      renderLastReport();
-      switchTab("backups");
-      toast(
-        res.report.success
-          ? "Instalação concluída (backup criado e main.cpp integrado automaticamente)!"
-          : "Instalação falhou — verifique o relatório.",
-        res.report.success ? "ok" : "err"
-      );
-    } finally {
+    updateInstallProgress(5, "Iniciando instalação...", "active");
+
+    const startRes = await api().start_install_async(
+      state.projectPath,
+      Array.from(state.selectedModules),
+      state.moduleOptions,
+      state.selectedEnv || null,
+      $("chkOverwriteConflicts").checked,
+      $("chkCompileTest").checked
+    );
+    if (!startRes.ok) {
       btn.disabled = false;
       btn.textContent = "Criar Backup & Instalar Módulos";
+      updateInstallProgress(0, startRes.error, "err");
+      return toast(`Erro: ${startRes.error}`, "err");
     }
+
+    if (state.installTimer) clearInterval(state.installTimer);
+    state.installTimer = setInterval(async () => {
+      const st = await api().poll_install_progress();
+      if (!st.ok) return;
+      if (st.running) {
+        updateInstallProgress(st.progress, st.stage, "active");
+        return;
+      }
+      clearInterval(state.installTimer);
+      state.installTimer = null;
+      btn.disabled = false;
+      btn.textContent = "Criar Backup & Instalar Módulos";
+
+      if (st.error) {
+        updateInstallProgress(st.progress || 100, st.error, "err");
+        return toast(`Erro: ${st.error}`, "err");
+      }
+      if (st.result) {
+        state.lastReport = st.result;
+        updateInstallProgress(
+          st.result.success ? 100 : st.progress,
+          st.stage,
+          st.result.success ? "ok" : "err"
+        );
+        await analyzeProject(state.projectPath, state.selectedEnv);
+        renderLastReport();
+        switchTab("backups");
+        toast(
+          st.result.success
+            ? "Instalação concluída (backup criado e main.cpp integrado automaticamente)!"
+            : "Instalação falhou — verifique o relatório.",
+          st.result.success ? "ok" : "err"
+        );
+      }
+    }, 180);
   }
 
   function renderLastReport() {
@@ -483,19 +540,29 @@
   function renderBackups() {
     const a = state.analysis;
     const list = $("backupsList");
+    const summary = $("backupsSummary");
     if (!a || !a.backups.length) {
+      summary.textContent = "Nenhum backup armazenado neste projeto.";
       list.innerHTML = `<p class="muted">Nenhum backup criado ainda para este projeto.</p>`;
       return;
     }
+    const totalKb = Math.round(
+      a.backups.reduce((acc, bk) => acc + (bk.size_bytes || 0), 0) / 1024
+    );
+    summary.textContent = `${a.backups.length} backup(s) salvos · ${totalKb} KB ocupados em .eufi/backups`;
+
     list.innerHTML = a.backups
       .map(
-        (bk) => `
+        (bk, idx) => `
       <div class="backup-row">
         <div>
-          <strong>${esc(bk.backup_id)}</strong>
+          <strong>${esc(bk.backup_id)}</strong> ${idx === 0 ? `<span class="badge ok">Mais recente</span>` : ""}
           <div class="muted">${esc(bk.created_at)} · Motivo: ${esc(bk.reason)} · ${bk.file_count} arquivos (${Math.round(bk.size_bytes / 1024)} KB)</div>
         </div>
-        <button class="btn btn-secondary" data-restore="${esc(bk.backup_id)}">Restaurar</button>
+        <div class="row">
+          <button class="btn btn-secondary" data-restore="${esc(bk.backup_id)}">Restaurar</button>
+          <button class="btn btn-danger" data-del-backup="${esc(bk.backup_id)}">Excluir</button>
+        </div>
       </div>`
       )
       .join("");
@@ -513,6 +580,17 @@
         if (!res.ok) return toast(`Falha na restauração: ${res.error}`, "err");
         await analyzeProject(state.projectPath, state.selectedEnv);
         toast(`Backup '${bid}' restaurado com sucesso.`, "ok");
+      };
+    });
+
+    list.querySelectorAll("button[data-del-backup]").forEach((btn) => {
+      btn.onclick = async () => {
+        const bid = btn.dataset.delBackup;
+        if (!confirm(`Apagar permanentemente o backup '${bid}'?`)) return;
+        const res = await api().delete_project_backup(state.projectPath, bid);
+        if (!res.ok) return toast(`Falha ao excluir backup: ${res.error}`, "err");
+        await analyzeProject(state.projectPath, state.selectedEnv);
+        toast(`Backup '${bid}' excluído (${Math.round((res.freed_bytes || 0) / 1024)} KB liberados).`, "ok");
       };
     });
   }
@@ -659,6 +737,7 @@
     }
 
     setPioBusy(true, action);
+    updatePioProgress(5, `Iniciando ${action}...`, 0, "active");
     if (state.pioTimer) clearInterval(state.pioTimer);
     state.pioTimer = setInterval(pollPio, 300);
   }
@@ -684,11 +763,19 @@
       consoleEl.scrollTop = consoleEl.scrollHeight;
       state.pioSeq = res.seq;
     }
-    if (!res.running) {
+    if (res.running) {
+      updatePioProgress(res.progress, res.stage, res.elapsed_sec, "active");
+    } else {
       clearInterval(state.pioTimer);
       state.pioTimer = null;
       setPioBusy(false);
       const ok = res.returncode === 0;
+      updatePioProgress(
+        ok ? 100 : res.progress,
+        res.stage,
+        res.elapsed_sec,
+        ok ? "ok" : "err"
+      );
       const badge = $("pioStatusBadge");
       badge.className = `badge ${ok ? "ok" : "err"}`;
       badge.textContent = ok ? `${res.action.toUpperCase()} OK` : `${res.action.toUpperCase()} FALHOU`;
@@ -837,6 +924,29 @@
   $("chkOverwriteConflicts").onchange = generatePreview;
   $("btnConfirmInstall").onclick = confirmInstall;
   $("btnRefreshBackups").onclick = () => analyzeProject(state.projectPath, state.selectedEnv);
+  $("btnPruneBackups").onclick = async () => {
+    if (!state.projectPath) return;
+    const keep = Number($("pruneKeepSelect").value) || 3;
+    const count = state.analysis?.backups?.length || 0;
+    if (count <= keep) {
+      return toast(`Nada a limpar: existem ${count} backup(s) e o limite está em ${keep}.`, "warn");
+    }
+    if (!confirm(`Apagar ${count - keep} backup(s) obsoleto(s), mantendo apenas os ${keep} mais recentes?`)) return;
+    const res = await api().prune_project_backups(state.projectPath, keep);
+    if (!res.ok) return toast(`Erro ao limpar backups: ${res.error}`, "err");
+    await analyzeProject(state.projectPath, state.selectedEnv);
+    toast(`${res.removed_count} backup(s) obsoleto(s) apagado(s) (${Math.round((res.freed_bytes || 0) / 1024)} KB liberados).`, "ok");
+  };
+  $("btnClearAllBackups").onclick = async () => {
+    if (!state.projectPath) return;
+    const count = state.analysis?.backups?.length || 0;
+    if (!count) return toast("Não há backups para apagar.", "warn");
+    if (!confirm(`Apagar TODOS os ${count} backup(s) deste projeto? Esta ação não pode ser desfeita.`)) return;
+    const res = await api().prune_project_backups(state.projectPath, 0);
+    if (!res.ok) return toast(`Erro ao apagar backups: ${res.error}`, "err");
+    await analyzeProject(state.projectPath, state.selectedEnv);
+    toast(`Todos os ${res.removed_count} backup(s) foram apagados (${Math.round((res.freed_bytes || 0) / 1024)} KB liberados).`, "ok");
+  };
 
   $("btnRefreshDevices").onclick = refreshDevices;
   $("btnPioCompile").onclick = () => startPio("compile");

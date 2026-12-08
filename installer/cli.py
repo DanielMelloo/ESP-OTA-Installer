@@ -8,7 +8,7 @@ import sys
 from typing import Any
 
 from installer import __app_name__, __version__
-from installer.core.backup import list_backups, restore_backup
+from installer.core.backup import list_backups, prune_backups, restore_backup
 from installer.core.catalog import ModuleCatalog
 from installer.core.detector import detect_project
 from installer.core.diagnostics import diagnose_project
@@ -90,6 +90,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_rest.add_argument("project_path", help="Path to target ESP32 project directory.")
     p_rest.add_argument("backup_id", help="Backup identifier from `eufi backups`.")
     p_rest.add_argument("--json", action="store_true", dest="as_json")
+
+    p_prune = sub.add_parser("prune-backups", help="Delete obsolete backups, keeping only the latest N.")
+    p_prune.add_argument("project_path", help="Path to target ESP32 project directory.")
+    p_prune.add_argument("--keep", type=int, default=3, help="Number of newest backups to keep (default: 3).")
+    p_prune.add_argument("--json", action="store_true", dest="as_json")
 
     p_gui = sub.add_parser("gui", help="Launch the PyWebView desktop application.")
     p_gui.add_argument("project_path", nargs="?", default=None, help="Optional initial project folder.")
@@ -225,6 +230,16 @@ def main(argv: list[str] | None = None) -> int:
             _print_json({"ok": True, "restored": rec.to_dict()})
         else:
             print(f"Restored backup '{rec.backup_id}' ({rec.file_count} files).")
+        return 0
+
+    if args.command == "prune-backups":
+        res = prune_backups(args.project_path, keep_latest=args.keep)
+        if args.as_json:
+            _print_json({"ok": True, **res})
+        else:
+            print(
+                f"Removed {res['removed_count']} obsolete backup(s), freed {res['freed_bytes']} bytes, {res['remaining_count']} remaining."
+            )
         return 0
 
     return 1

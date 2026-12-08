@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import threading
 import webbrowser
 from pathlib import Path
 from typing import Any
 
 from installer import __app_name__, __version__
-from installer.core.backup import list_backups, restore_backup
+from installer.core.backup import delete_backup, list_backups, prune_backups, restore_backup
 from installer.core.catalog import ModuleCatalog
 from installer.core.detector import detect_project
 from installer.core.device_manager import (
@@ -32,6 +33,15 @@ class DesktopApi:
         self.serial_monitor = SerialMonitorSession()
         self.initial_project = initial_project or ""
         self._window: Any = None
+        self._install_lock = threading.Lock()
+        self._install_state: dict[str, Any] = {
+            "running": False,
+            "progress": 0,
+            "stage": "",
+            "done": False,
+            "result": None,
+            "error": "",
+        }
 
     def attach_window(self, window: Any) -> None:
         self._window = window
@@ -168,6 +178,79 @@ class DesktopApi:
                 force_modified=force_modified,
             )
             return {"ok": True, "report": report.to_dict()}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": str(exc)}
+
+    def start_install_async(
+        self,
+        project_path: str,
+        selected_modules: list[str],
+        options: dict[str, dict[str, Any]] | None = None,
+        env_name: str | None = None,
+        overwrite_conflicts: bool = False,
+        run_compile_test: bool = False,
+    ) -> dict[str, Any]:
+        with self._install_lock:
+            if self._install_state["running"]:
+                return {"ok": False, "error": "Já existe uma instalação em andamento."}
+            self._install_state = {
+                "running": True,
+                "progress": 5,
+                "stage": "Iniciando instalação...",
+                "done": False,
+                "result": None,
+                "error": "",
+            }
+
+        def _on_progress(pct: int, stage: str) -> None:
+            with self._install_lock:
+                self._install_state["progress"] = int(pct)
+                self._install_state["stage"] = str(stage)
+
+        def _worker() -> None:
+            try:
+                report = self.engine.install(
+                    project_path=project_path,
+                    selected_modules=selected_modules,
+                    options=options,
+                    selected_env=env_name or None,
+                    overwrite_conflicts=overwrite_conflicts,
+                    run_compile_test=run_compile_test,
+                    progress_cb=_on_progress,
+                )
+                with self._install_lock:
+                    self._install_state["running"] = False
+                    self._install_state["done"] = True
+                    self._install_state["progress"] = 100 if report.success else self._install_state["progress"]
+                    self._install_state["stage"] = (
+                        "Instalação concluída!" if report.success else "Instalação interrompida."
+                    )
+                    self._install_state["result"] = report.to_dict()
+            except Exception as exc:  # noqa: BLE001
+                with self._install_lock:
+                    self._install_state["running"] = False
+                    self._install_state["done"] = True
+                    self._install_state["error"] = str(exc)
+                    self._install_state["stage"] = "Erro durante a instalação."
+
+        threading.Thread(target=_worker, daemon=True).start()
+        return {"ok": True}
+
+    def poll_install_progress(self) -> dict[str, Any]:
+        with self._install_lock:
+            return {"ok": True, **self._install_state}
+
+    def delete_project_backup(self, project_path: str, backup_id: str) -> dict[str, Any]:
+        try:
+            res = delete_backup(project_path, backup_id)
+            return {"ok": True, **res}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": str(exc)}
+
+    def prune_project_backups(self, project_path: str, keep_latest: int = 3) -> dict[str, Any]:
+        try:
+            res = prune_backups(project_path, keep_latest=int(keep_latest))
+            return {"ok": True, **res}
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": str(exc)}
 

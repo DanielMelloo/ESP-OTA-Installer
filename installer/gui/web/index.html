@@ -159,6 +159,16 @@
           <div id="previewConflicts"></div>
           <div id="previewActionsList" class="actions-list"></div>
 
+          <div id="installProgressBox" class="progress-panel" style="display:none">
+            <div class="progress-meta">
+              <span id="installProgressStage">Preparando instalação...</span>
+              <strong id="installProgressPct">0%</strong>
+            </div>
+            <div class="progress-track">
+              <div id="installProgressFill" class="progress-fill active" style="width:0%"></div>
+            </div>
+          </div>
+
           <div class="install-bar">
             <div class="row">
               <label class="checkbox-label">
@@ -224,6 +234,19 @@
             <button class="btn btn-primary" id="btnPioUpload">Compilar & Subir pro ESP</button>
             <button class="btn btn-secondary" id="btnPioUploadFs" title="Use apenas se escolheu modo LittleFS no Web Dashboard">Subir Filesystem (LittleFS)</button>
             <button class="btn btn-danger" id="btnPioCancel" style="display:none">Cancelar</button>
+          </div>
+
+          <div id="pioProgressBox" class="progress-panel" style="display:none">
+            <div class="progress-meta">
+              <span id="pioProgressStage">Aguardando...</span>
+              <span class="row" style="gap:8px">
+                <span class="muted" id="pioProgressElapsed">00:00</span>
+                <strong id="pioProgressPct">0%</strong>
+              </span>
+            </div>
+            <div class="progress-track">
+              <div id="pioProgressFill" class="progress-fill active" style="width:0%"></div>
+            </div>
           </div>
 
           <div class="copyable-box">
@@ -304,9 +327,21 @@
           <div class="card-head">
             <div>
               <h2>Backups do Projeto (<code>.eufi/backups</code>)</h2>
-              <p class="muted">Snapshots automáticos criados antes de cada instalação ou desinstalação.</p>
+              <p class="muted" id="backupsSummary">Snapshots automáticos criados antes de cada instalação ou desinstalação.</p>
             </div>
-            <button class="btn btn-secondary" id="btnRefreshBackups">Atualizar</button>
+            <div class="row">
+              <label class="inline-label">
+                <span>Manter últimos:</span>
+                <select id="pruneKeepSelect">
+                  <option value="1">1</option>
+                  <option value="3" selected>3</option>
+                  <option value="5">5</option>
+                </select>
+              </label>
+              <button class="btn btn-secondary" id="btnPruneBackups">Limpar Obsoletos</button>
+              <button class="btn btn-danger" id="btnClearAllBackups">Apagar Todos</button>
+              <button class="btn btn-ghost" id="btnRefreshBackups">Atualizar</button>
+            </div>
           </div>
           <div id="backupsList" class="backups-list"></div>
         </div>

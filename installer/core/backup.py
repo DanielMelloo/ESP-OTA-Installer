@@ -149,3 +149,47 @@ def restore_backup(project_root: str | Path, backup_id: str) -> BackupRecord:
         zf.extractall(root)
 
     return record
+
+
+def delete_backup(project_root: str | Path, backup_id: str) -> dict[str, object]:
+    """Delete a specific backup snapshot (.zip and .json metadata)."""
+    root = Path(project_root).expanduser().resolve()
+    bdir = _backups_dir(root)
+    records = {r.backup_id: r for r in list_backups(root)}
+    if backup_id not in records:
+        raise FileNotFoundError(f"Backup '{backup_id}' not found in {root}")
+
+    rec = records[backup_id]
+    freed = rec.size_bytes
+    Path(rec.archive_path).unlink(missing_ok=True)
+    (bdir / f"{backup_id}.zip").unlink(missing_ok=True)
+    (bdir / f"{backup_id}.json").unlink(missing_ok=True)
+    return {
+        "deleted_id": backup_id,
+        "freed_bytes": freed,
+    }
+
+
+def prune_backups(project_root: str | Path, keep_latest: int = 3) -> dict[str, object]:
+    """Delete obsolete backups, keeping only the `keep_latest` most recent snapshots."""
+    keep = max(0, int(keep_latest))
+    records = list_backups(project_root)  # already sorted newest-first
+    to_remove = records[keep:]
+    removed_ids: list[str] = []
+    freed_bytes = 0
+
+    root = Path(project_root).expanduser().resolve()
+    bdir = _backups_dir(root)
+    for rec in to_remove:
+        Path(rec.archive_path).unlink(missing_ok=True)
+        (bdir / f"{rec.backup_id}.zip").unlink(missing_ok=True)
+        (bdir / f"{rec.backup_id}.json").unlink(missing_ok=True)
+        removed_ids.append(rec.backup_id)
+        freed_bytes += rec.size_bytes
+
+    return {
+        "removed_count": len(removed_ids),
+        "removed_ids": removed_ids,
+        "freed_bytes": freed_bytes,
+        "remaining_count": len(records) - len(removed_ids),
+    }

@@ -21,6 +21,7 @@ ESP_HINT_RE = re.compile(
 )
 IPV4_RE = re.compile(r"\b(?:(?:10|172\.(?:1[6-9]|2\d|3[01])|192\.168)\.\d{1,3}\.\d{1,3})\b")
 AP_SSID_RE = re.compile(r"\[EUFI\]\[AP\].*?SSID='([^']+)'")
+PCT_RE = re.compile(r"(\d{1,3})\s*%")
 
 
 def diagnose_hardware_error(raw_text: str, port: str = "") -> dict[str, Any] | None:
@@ -252,6 +253,10 @@ class StreamingPioRunner:
         self._returncode: int | None = None
         self._port = ""
         self._advice: dict[str, Any] | None = None
+        self._progress = 0
+        self._stage = "Ocioso"
+        self._compile_count = 0
+        self._started_at = 0.0
         self._lines: deque[tuple[int, str]] = deque(maxlen=2500)
         self._seq = 0
 
@@ -259,11 +264,54 @@ class StreamingPioRunner:
         with self._lock:
             return self._running
 
+    def _update_progress_from_line(self, line: str) -> None:
+        low = line.lower()
+        if "downloading" in low:
+            pcts = PCT_RE.findall(line)
+            p = int(pcts[-1]) if pcts else 5
+            self._progress = max(self._progress, min(40, int(5 + p * 0.35)))
+            self._stage = f"Baixando dependências ({p}%)..."
+        elif "unpacking" in low:
+            pcts = PCT_RE.findall(line)
+            p = int(pcts[-1]) if pcts else 10
+            self._progress = max(self._progress, min(50, int(35 + p * 0.15)))
+            self._stage = f"Descompactando pacotes ({p}%)..."
+        elif "scanning dependencies" in low or "dependency graph" in low:
+            self._progress = max(self._progress, 18)
+            self._stage = "Analisando dependências..."
+        elif line.startswith("Compiling "):
+            self._compile_count += 1
+            est = min(74, 22 + self._compile_count * 2)
+            self._progress = max(self._progress, est)
+            self._stage = f"Compilando firmware ({self._compile_count} arquivo(s))..."
+        elif "archiving " in low:
+            self._progress = max(self._progress, 76)
+            self._stage = "Empacotando bibliotecas..."
+        elif "linking " in low and "firmware.elf" in low:
+            self._progress = max(self._progress, 82)
+            self._stage = "Linkando firmware.elf..."
+        elif "creating esp32 image" in low or "building " in low and "firmware.bin" in low:
+            self._progress = max(self._progress, 88 if self._action == "compile" else 65)
+            self._stage = "Gerando imagem firmware.bin..."
+        elif "connecting.." in low or "uploading " in low:
+            self._progress = max(self._progress, 70)
+            self._stage = f"Conectando ao ESP32 ({self._port or 'USB'})..."
+        elif "writing at 0x" in low:
+            pcts = PCT_RE.findall(line)
+            if pcts:
+                up = min(100, int(pcts[-1]))
+                self._progress = max(self._progress, min(98, int(72 + up * 0.26)))
+                self._stage = f"Gravando flash no ESP32 ({up}%)..."
+        elif "hard resetting" in low or "leaving..." in low:
+            self._progress = 99
+            self._stage = "Reiniciando ESP32..."
+
     def _append(self, line: str) -> None:
         clean = redact_text(line.rstrip("\r\n"))
         with self._lock:
             self._seq += 1
             self._lines.append((self._seq, clean))
+            self._update_progress_from_line(clean)
 
     def start(
         self,
@@ -310,6 +358,10 @@ class StreamingPioRunner:
             self._action = action
             self._port = port or ""
             self._advice = None
+            self._progress = 5
+            self._compile_count = 0
+            self._started_at = time.monotonic()
+            self._stage = f"Iniciando {action}..."
             self._command = " ".join(cmd)
             self._returncode = None
 
@@ -348,6 +400,11 @@ class StreamingPioRunner:
                     self._returncode = rc
                     self._running = False
                     self._proc = None
+                    if rc == 0:
+                        self._progress = 100
+                        self._stage = f"{action.upper()} concluído com sucesso!"
+                    else:
+                        self._stage = f"{action.upper()} falhou (código {rc})."
                 self._append(
                     f"[EUFI] {action.upper()} finished with exit code {rc}."
                 )
@@ -381,6 +438,9 @@ class StreamingPioRunner:
                 "command": self._command,
                 "returncode": self._returncode,
                 "advice": self._advice,
+                "progress": self._progress,
+                "stage": self._stage,
+                "elapsed_sec": int(time.monotonic() - self._started_at) if self._started_at else 0,
                 "seq": self._seq,
                 "lines": new_lines,
             }
@@ -407,11 +467,54 @@ class SerialMonitorSession:
         with self._lock:
             return self._serial is not None and bool(getattr(self._serial, "is_open", False))
 
+    def _update_progress_from_line(self, line: str) -> None:
+        low = line.lower()
+        if "downloading" in low:
+            pcts = PCT_RE.findall(line)
+            p = int(pcts[-1]) if pcts else 5
+            self._progress = max(self._progress, min(40, int(5 + p * 0.35)))
+            self._stage = f"Baixando dependências ({p}%)..."
+        elif "unpacking" in low:
+            pcts = PCT_RE.findall(line)
+            p = int(pcts[-1]) if pcts else 10
+            self._progress = max(self._progress, min(50, int(35 + p * 0.15)))
+            self._stage = f"Descompactando pacotes ({p}%)..."
+        elif "scanning dependencies" in low or "dependency graph" in low:
+            self._progress = max(self._progress, 18)
+            self._stage = "Analisando dependências..."
+        elif line.startswith("Compiling "):
+            self._compile_count += 1
+            est = min(74, 22 + self._compile_count * 2)
+            self._progress = max(self._progress, est)
+            self._stage = f"Compilando firmware ({self._compile_count} arquivo(s))..."
+        elif "archiving " in low:
+            self._progress = max(self._progress, 76)
+            self._stage = "Empacotando bibliotecas..."
+        elif "linking " in low and "firmware.elf" in low:
+            self._progress = max(self._progress, 82)
+            self._stage = "Linkando firmware.elf..."
+        elif "creating esp32 image" in low or "building " in low and "firmware.bin" in low:
+            self._progress = max(self._progress, 88 if self._action == "compile" else 65)
+            self._stage = "Gerando imagem firmware.bin..."
+        elif "connecting.." in low or "uploading " in low:
+            self._progress = max(self._progress, 70)
+            self._stage = f"Conectando ao ESP32 ({self._port or 'USB'})..."
+        elif "writing at 0x" in low:
+            pcts = PCT_RE.findall(line)
+            if pcts:
+                up = min(100, int(pcts[-1]))
+                self._progress = max(self._progress, min(98, int(72 + up * 0.26)))
+                self._stage = f"Gravando flash no ESP32 ({up}%)..."
+        elif "hard resetting" in low or "leaving..." in low:
+            self._progress = 99
+            self._stage = "Reiniciando ESP32..."
+
     def _append(self, line: str) -> None:
         clean = redact_text(line.rstrip("\r\n"))
         with self._lock:
             self._seq += 1
             self._lines.append((self._seq, clean))
+            self._update_progress_from_line(clean)
             for ip in IPV4_RE.findall(clean):
                 if ip not in self._detected_ips:
                     self._detected_ips.append(ip)

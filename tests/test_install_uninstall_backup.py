@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from installer.core.backup import list_backups, restore_backup
+from installer.core.backup import create_backup, delete_backup, list_backups, prune_backups, restore_backup
 from installer.core.engine import InstallerEngine
 
 
@@ -151,3 +151,35 @@ def test_uninstall_all_and_backup_restore_roundtrip(tmp_path: Path) -> None:
     restore_backup(proj, pre_install_backup)
     assert not (proj / "lib" / "eufi" / "EufiWifiManager.h").exists()
     assert (proj / "platformio.ini").read_text(encoding="utf-8").strip() == original_ini.strip()
+
+
+def test_backup_delete_prune_and_install_progress_callbacks(tmp_path: Path) -> None:
+    proj = _create_sample_project(tmp_path)
+    for i in range(5):
+        create_backup(proj, reason=f"snap-{i}")
+    assert len(list_backups(proj)) == 5
+
+    # Delete a single backup
+    oldest = list_backups(proj)[-1]
+    del_res = delete_backup(proj, oldest.backup_id)
+    assert del_res["deleted_id"] == oldest.backup_id
+    assert len(list_backups(proj)) == 4
+
+    # Prune keeping latest 2
+    pruned = prune_backups(proj, keep_latest=2)
+    assert pruned["removed_count"] == 2
+    assert pruned["remaining_count"] == 2
+    assert len(list_backups(proj)) == 2
+
+    # Install progress callback emits ordered stages ending at 100%
+    events: list[tuple[int, str]] = []
+    engine = InstallerEngine()
+    rep = engine.install(
+        proj,
+        selected_modules=["eufi-wifi"],
+        progress_cb=lambda pct, stage: events.append((pct, stage)),
+    )
+    assert rep.success is True
+    assert len(events) >= 5
+    assert events[-1][0] == 100
+    assert [pct for pct, _ in events] == sorted(pct for pct, _ in events)

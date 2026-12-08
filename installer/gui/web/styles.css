@@ -453,3 +453,50 @@ pre, code, input, textarea, .terminal, .code-block, .diag-item, .meta-item, .toa
   color: var(--muted);
   word-break: break-word;
 }
+
+.progress-panel {
+  margin-top: 12px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+.progress-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.84rem;
+  margin-bottom: 7px;
+}
+.progress-track {
+  width: 100%;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+.progress-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #0284c7, #38bdf8, #818cf8);
+  background-size: 200% 100%;
+  transition: width 0.25s ease;
+}
+.progress-fill.active {
+  animation: progress-shimmer 1.4s linear infinite;
+}
+.progress-fill.ok {
+  background: var(--ok);
+  animation: none;
+}
+.progress-fill.err {
+  background: var(--err);
+  animation: none;
+}
+@keyframes progress-shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}

@@ -7,7 +7,7 @@ import json
 import re
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from installer import __version__ as INSTALLER_VERSION
 from installer.core.backup import create_backup, restore_backup
@@ -806,9 +806,18 @@ class InstallerEngine:
         allow_unverified: bool = False,
         overwrite_conflicts: bool = False,
         run_compile_test: bool = False,
+        progress_cb: Callable[[int, str], None] | None = None,
     ) -> OperationReport:
         """Create mandatory backup, install modules idempotently, validate, and report."""
+        def _progress(pct: int, msg: str) -> None:
+            if progress_cb:
+                try:
+                    progress_cb(pct, msg)
+                except Exception:  # noqa: BLE001
+                    pass
+
         started_at = _utc_now()
+        _progress(8, "Analisando projeto e verificando travas de arquivos...")
         project = detect_project(project_path, selected_env=selected_env)
         root = Path(project.root_path)
 
@@ -849,6 +858,7 @@ class InstallerEngine:
             return report
 
         # Mandatory backup before ANY filesystem mutation (PRD §4, §14)
+        _progress(22, "Criando backup automático do projeto...")
         backup = create_backup(root, reason="pre-install")
         report.backup_id = backup.backup_id
 
@@ -859,7 +869,12 @@ class InstallerEngine:
             now = _utc_now()
 
             # Write package files
-            for m in manifests:
+            total_mods = max(1, len(manifests))
+            for idx, m in enumerate(manifests, start=1):
+                _progress(
+                    28 + int((idx / total_mods) * 28),
+                    f"Instalando módulo {m.name} ({idx}/{total_mods})...",
+                )
                 pkg_dir = Path(m.package_dir)
                 mod_files: dict[str, str] = {}
                 for fspec in m.files:
@@ -888,6 +903,7 @@ class InstallerEngine:
                 )
 
             # Write generated files
+            _progress(62, "Gerando fachada EufiFramework e assets do Painel Web...")
             generated = self._compute_generated_files(manifests, plan.options)
             new_gen_hashes: dict[str, str] = {}
             for rel_target, data in generated.items():
@@ -907,6 +923,7 @@ class InstallerEngine:
             state.generated_files = new_gen_hashes
 
             # Patch platformio.ini safely
+            _progress(74, "Atualizando platformio.ini e integrando src/main.cpp...")
             if project.project_type == "platformio" and project.selected_env:
                 ini_path = root / "platformio.ini"
                 old_ini = ini_path.read_text(encoding="utf-8", errors="replace")
@@ -951,6 +968,7 @@ class InstallerEngine:
 
             # Optional PlatformIO compile test
             if run_compile_test:
+                _progress(84, "Executando compilação de teste (pio run)...")
                 report.build_test = run_build_test(root, environment=project.selected_env or None)
                 if report.build_test.get("executed") and not report.build_test.get("success"):
                     report.warnings.append(
@@ -960,6 +978,7 @@ class InstallerEngine:
             report.success = True
             report.finished_at = _utc_now()
             self._write_operation_log(root, report)
+            _progress(100, "Instalação concluída com sucesso!")
             return report
 
         except Exception as exc:  # noqa: BLE001
