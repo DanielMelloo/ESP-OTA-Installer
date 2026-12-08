@@ -10,6 +10,7 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+from installer.core.atomic_io import atomic_write_bytes, atomic_write_text
 from installer.core.paths import PathValidationError, resolve_inside, validate_relative_path
 from installer.core.security_audit import sha256_file
 from installer.models.state import BackupRecord
@@ -112,7 +113,7 @@ def create_backup(project_root: str | Path, reason: str = "pre-install") -> Back
         archive_sha256=sha256_file(archive_path),
         file_hashes=file_hashes,
     )
-    meta_path.write_text(json.dumps(record.to_dict(), indent=2), encoding="utf-8")
+    atomic_write_text(meta_path, json.dumps(record.to_dict(), indent=2), encoding="utf-8")
     return record
 
 
@@ -277,12 +278,11 @@ def _apply_staging_to_project(staging_dir: Path, root: Path, staged_files: list[
     """Commit validated staged files into `root` and prune obsolete non-excluded files."""
     staged_set = {p.lower() if os.name == "nt" else p for p in staged_files}
 
-    # 1. Copy every staged file into project root first
+    # 1. Atomically replace every staged file into project root first
     for rel_posix in staged_files:
         src = resolve_inside(staging_dir, rel_posix)
         dst = resolve_inside(root, rel_posix)
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, dst)
+        atomic_write_bytes(dst, src.read_bytes())
 
     # 2. Remove non-excluded files in project root that do not exist in the restored snapshot
     for dirpath, dirnames, filenames in os.walk(root, topdown=False):

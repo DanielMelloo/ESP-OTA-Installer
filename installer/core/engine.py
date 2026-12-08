@@ -5,11 +5,13 @@ from __future__ import annotations
 import difflib
 import json
 import re
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
 from installer import __version__ as INSTALLER_VERSION
+from installer.core.atomic_io import atomic_write_bytes, atomic_write_text
 from installer.core.backup import create_backup, restore_backup
 from installer.core.catalog import ModuleCatalog
 from installer.core.detector import detect_project
@@ -42,21 +44,192 @@ def _state_path(root: Path) -> Path:
     return root / ".eufi" / "state.json"
 
 
-def load_project_state(project_root: str | Path) -> ProjectState:
+CURRENT_STATE_SCHEMA_VERSION = 1
+
+
+class StateError(ValueError):
+    """Raised when .eufi/state.json is corrupted, invalid, or uses an unsupported schema version."""
+
+    def __init__(self, message: str, *, code: str = "STATE_CORRUPTED", status: str = "corrupted") -> None:
+        super().__init__(message)
+        self.code = code
+        self.status = status
+
+
+@dataclass
+class StateInspection:
+    """Explicit classification of .eufi/state.json: missing, valid, migrated, invalid, or corrupted."""
+
+    status: str  # "missing" | "valid" | "migrated" | "invalid" | "corrupted"
+    state: ProjectState | None
+    schema_version: int | None = None
+    backup_path: str = ""
+    error: str = ""
+
+
+def _validate_state_payload(raw: Any) -> tuple[int, dict[str, Any]]:
+    """Validate structure and schema_version of a parsed state.json payload."""
+    if not isinstance(raw, dict):
+        raise StateError(
+            "state.json root must be a JSON object.",
+            code="STATE_INVALID",
+            status="invalid",
+        )
+
+    raw_ver = raw.get("schema_version")
+    if raw_ver is None:
+        # Legacy v0 state file without explicit schema_version
+        schema_ver = 0
+    elif isinstance(raw_ver, bool) or not isinstance(raw_ver, int):
+        raise StateError(
+            f"state.json 'schema_version' must be an integer, got {type(raw_ver).__name__}.",
+            code="STATE_INVALID",
+            status="invalid",
+        )
+    else:
+        schema_ver = raw_ver
+
+    if schema_ver < 0 or schema_ver > CURRENT_STATE_SCHEMA_VERSION:
+        raise StateError(
+            f"Unsupported state.json schema_version={schema_ver} (supported <= {CURRENT_STATE_SCHEMA_VERSION}).",
+            code="STATE_UNSUPPORTED_VERSION",
+            status="invalid",
+        )
+
+    modules = raw.get("modules", {})
+    if not isinstance(modules, dict):
+        raise StateError(
+            "state.json 'modules' must be an object.",
+            code="STATE_INVALID",
+            status="invalid",
+        )
+    for mid, mdata in modules.items():
+        if not isinstance(mid, str) or not isinstance(mdata, dict):
+            raise StateError(
+                f"state.json module entry '{mid}' must be an object.",
+                code="STATE_INVALID",
+                status="invalid",
+            )
+        mf = mdata.get("managed_files", {})
+        if not isinstance(mf, dict) or not all(
+            isinstance(k, str) and isinstance(v, str) for k, v in mf.items()
+        ):
+            raise StateError(
+                f"state.json managed_files for '{mid}' must map strings to strings.",
+                code="STATE_INVALID",
+                status="invalid",
+            )
+
+    gen = raw.get("generated_files", {})
+    if not isinstance(gen, dict) or not all(
+        isinstance(k, str) and isinstance(v, str) for k, v in gen.items()
+    ):
+        raise StateError(
+            "state.json 'generated_files' must map strings to strings.",
+            code="STATE_INVALID",
+            status="invalid",
+        )
+
+    return schema_ver, raw
+
+
+def inspect_project_state(
+    project_root: str | Path, *, migrate: bool = True
+) -> StateInspection:
+    """Inspect .eufi/state.json and distinguish missing, valid, migrated, invalid, and corrupted states."""
     root = Path(project_root).expanduser().resolve()
     sp = _state_path(root)
     if not sp.is_file():
-        return ProjectState(installer_version=INSTALLER_VERSION)
-    return ProjectState.from_dict(json.loads(sp.read_text(encoding="utf-8")))
+        return StateInspection(
+            status="missing",
+            state=ProjectState(
+                schema_version=CURRENT_STATE_SCHEMA_VERSION,
+                installer_version=INSTALLER_VERSION,
+            ),
+            schema_version=None,
+        )
+
+    try:
+        raw_text = sp.read_text(encoding="utf-8")
+    except OSError as exc:
+        return StateInspection(
+            status="corrupted",
+            state=None,
+            error=f"Cannot read state.json: {exc}",
+        )
+
+    if not raw_text.strip():
+        return StateInspection(
+            status="corrupted",
+            state=None,
+            error="state.json is empty.",
+        )
+
+    try:
+        parsed = json.loads(raw_text)
+    except ValueError as exc:
+        return StateInspection(
+            status="corrupted",
+            state=None,
+            error=f"state.json contains invalid or truncated JSON: {exc}",
+        )
+
+    try:
+        schema_ver, payload = _validate_state_payload(parsed)
+    except StateError as exc:
+        return StateInspection(
+            status=exc.status,
+            state=None,
+            schema_version=parsed.get("schema_version") if isinstance(parsed, dict) and isinstance(parsed.get("schema_version"), int) else None,
+            error=str(exc),
+        )
+
+    if schema_ver < CURRENT_STATE_SCHEMA_VERSION:
+        # Preserve original state file before migrating; never fabricate unknown fields
+        backup_path = ""
+        if migrate:
+            bak_file = sp.parent / f"state.v{schema_ver}.bak.json"
+            atomic_write_text(bak_file, raw_text, encoding="utf-8")
+            backup_path = str(bak_file)
+        migrated_payload = dict(payload)
+        migrated_payload["schema_version"] = CURRENT_STATE_SCHEMA_VERSION
+        state = ProjectState.from_dict(migrated_payload)
+        if migrate:
+            save_project_state(root, state)
+        return StateInspection(
+            status="migrated",
+            state=state,
+            schema_version=CURRENT_STATE_SCHEMA_VERSION,
+            backup_path=backup_path,
+        )
+
+    return StateInspection(
+        status="valid",
+        state=ProjectState.from_dict(payload),
+        schema_version=schema_ver,
+    )
+
+
+def load_project_state(project_root: str | Path) -> ProjectState:
+    """Load validated project state, migrating older schemas with backup or raising StateError."""
+    result = inspect_project_state(project_root, migrate=True)
+    if result.status in {"missing", "valid", "migrated"} and result.state is not None:
+        return result.state
+    code = "STATE_CORRUPTED" if result.status == "corrupted" else "STATE_INVALID"
+    raise StateError(
+        result.error or f"Invalid state.json (status={result.status}).",
+        code=code,
+        status=result.status,
+    )
 
 
 def save_project_state(project_root: str | Path, state: ProjectState) -> None:
     root = Path(project_root).expanduser().resolve()
     sp = _state_path(root)
-    sp.parent.mkdir(parents=True, exist_ok=True)
+    state.schema_version = CURRENT_STATE_SCHEMA_VERSION
     state.updated_at = _utc_now()
     state.installer_version = INSTALLER_VERSION
-    sp.write_text(json.dumps(state.to_dict(), indent=2), encoding="utf-8")
+    atomic_write_text(sp, json.dumps(state.to_dict(), indent=2), encoding="utf-8")
 
 
 def _make_diff_preview(old_text: str, new_text: str, rel_path: str, max_lines: int = 40) -> str:
@@ -977,8 +1150,7 @@ class InstallerEngine:
                         report.skipped_files.append(fspec.target)
                     else:
                         existed = dst.exists()
-                        dst.parent.mkdir(parents=True, exist_ok=True)
-                        dst.write_bytes(data)
+                        atomic_write_bytes(dst, data)
                         if existed:
                             report.updated_files.append(fspec.target)
                         else:
@@ -1004,8 +1176,7 @@ class InstallerEngine:
                     report.skipped_files.append(rel_target)
                 else:
                     existed = dst.exists()
-                    dst.parent.mkdir(parents=True, exist_ok=True)
-                    dst.write_bytes(data)
+                    atomic_write_bytes(dst, data)
                     if existed:
                         report.updated_files.append(rel_target)
                     else:
@@ -1035,7 +1206,7 @@ class InstallerEngine:
                     upgrade_platform_for_nat=upgrade_nat_platform,
                 )
                 if new_ini != old_ini:
-                    ini_path.write_text(new_ini, encoding="utf-8")
+                    atomic_write_text(ini_path, new_ini, encoding="utf-8")
                     report.patched_files.append("platformio.ini")
                 else:
                     report.skipped_files.append("platformio.ini")
@@ -1050,7 +1221,7 @@ class InstallerEngine:
                         if w not in report.warnings:
                             report.warnings.append(w)
                     if new_main != old_main:
-                        main_path.write_text(new_main, encoding="utf-8")
+                        atomic_write_text(main_path, new_main, encoding="utf-8")
                         report.patched_files.append(project.main_source_path)
                     else:
                         report.skipped_files.append(project.main_source_path)
@@ -1254,8 +1425,7 @@ class InstallerEngine:
                 new_gen_hashes: dict[str, str] = {}
                 for rel_path, data in new_generated.items():
                     dst = resolve_inside(root, rel_path)
-                    dst.parent.mkdir(parents=True, exist_ok=True)
-                    dst.write_bytes(data)
+                    atomic_write_bytes(dst, data)
                     new_gen_hashes[rel_path] = sha256_bytes(data)
                     report.updated_files.append(rel_path)
                 state.generated_files = new_gen_hashes
@@ -1297,7 +1467,7 @@ class InstallerEngine:
                         if w not in report.warnings:
                             report.warnings.append(w)
                     if new_main != old_main:
-                        main_path.write_text(new_main, encoding="utf-8")
+                        atomic_write_text(main_path, new_main, encoding="utf-8")
                         report.patched_files.append(project.main_source_path)
                     else:
                         report.skipped_files.append(project.main_source_path)
@@ -1325,4 +1495,4 @@ class InstallerEngine:
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%fZ")
         log_path = logs_dir / f"{stamp}_{report.operation}.json"
         sanitized = redact_data(report.to_dict())
-        log_path.write_text(json.dumps(sanitized, indent=2), encoding="utf-8")
+        atomic_write_text(log_path, json.dumps(sanitized, indent=2), encoding="utf-8")
