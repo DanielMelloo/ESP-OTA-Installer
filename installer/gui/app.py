@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sys
+import webbrowser
 from pathlib import Path
 from typing import Any
 
@@ -9,6 +11,11 @@ from installer import __app_name__, __version__
 from installer.core.backup import list_backups, restore_backup
 from installer.core.catalog import ModuleCatalog
 from installer.core.detector import detect_project
+from installer.core.device_manager import (
+    SerialMonitorSession,
+    StreamingPioRunner,
+    list_serial_devices,
+)
 from installer.core.diagnostics import diagnose_project
 from installer.core.engine import InstallerEngine, load_project_state
 
@@ -19,11 +26,18 @@ class DesktopApi:
     def __init__(self, initial_project: str | None = None) -> None:
         self.catalog = ModuleCatalog()
         self.engine = InstallerEngine(catalog=self.catalog)
+        self.pio_runner = StreamingPioRunner()
+        self.serial_monitor = SerialMonitorSession()
         self.initial_project = initial_project or ""
         self._window: Any = None
 
     def attach_window(self, window: Any) -> None:
         self._window = window
+
+    def shutdown(self) -> None:
+        self.serial_monitor.disconnect()
+        if self.pio_runner.is_running():
+            self.pio_runner.cancel()
 
     def get_app_meta(self) -> dict[str, Any]:
         repo_root = Path(__file__).resolve().parents[2]
@@ -156,6 +170,67 @@ class DesktopApi:
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": str(exc)}
 
+    # --- Connected Devices, Compile/Flash & Live Serial Monitor ---
+
+    def list_devices(self) -> dict[str, Any]:
+        try:
+            return {"ok": True, "devices": list_serial_devices()}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": str(exc), "devices": []}
+
+    def start_pio_action(
+        self,
+        project_path: str,
+        action: str,
+        env_name: str | None = None,
+        port: str | None = None,
+        upload_speed: int | None = None,
+    ) -> dict[str, Any]:
+        if not project_path:
+            return {"ok": False, "error": "Select and analyze a project first."}
+        # Automatically release the COM port before flashing
+        if action in {"upload", "uploadfs"} and self.serial_monitor.is_connected():
+            self.serial_monitor.disconnect()
+        return self.pio_runner.start(
+            action=action,
+            project_root=project_path,
+            environment=env_name or None,
+            port=port or None,
+            upload_speed=int(upload_speed) if upload_speed else None,
+        )
+
+    def cancel_pio_action(self) -> dict[str, Any]:
+        return self.pio_runner.cancel()
+
+    def poll_pio_output(self, since_seq: int = 0) -> dict[str, Any]:
+        return self.pio_runner.poll(since_seq=int(since_seq))
+
+    def serial_connect(self, port: str, baudrate: int = 115200) -> dict[str, Any]:
+        if not port:
+            return {"ok": False, "error": "Select a COM/serial port first."}
+        return self.serial_monitor.connect(port=port, baudrate=int(baudrate))
+
+    def serial_disconnect(self) -> dict[str, Any]:
+        return self.serial_monitor.disconnect()
+
+    def serial_send(self, text: str) -> dict[str, Any]:
+        return self.serial_monitor.send(text=text, newline=True)
+
+    def serial_reset_esp(self) -> dict[str, Any]:
+        return self.serial_monitor.reset_esp()
+
+    def serial_clear(self) -> dict[str, Any]:
+        return self.serial_monitor.clear()
+
+    def poll_serial(self, since_seq: int = 0) -> dict[str, Any]:
+        return self.serial_monitor.poll(since_seq=int(since_seq))
+
+    def open_url_in_browser(self, url: str) -> dict[str, Any]:
+        if not url.startswith(("http://", "https://")):
+            return {"ok": False, "error": "Only http:// or https:// URLs are allowed."}
+        webbrowser.open(url)
+        return {"ok": True}
+
 
 def launch_gui(initial_project: str | None = None) -> None:
     """Start the PyWebView desktop window."""
@@ -174,16 +249,18 @@ def launch_gui(initial_project: str | None = None) -> None:
         title=f"{__app_name__} v{__version__}",
         url=index_html.as_uri(),
         js_api=api,
-        width=1220,
-        height=820,
-        min_size=(940, 640),
+        width=1260,
+        height=850,
+        min_size=(960, 660),
     )
     api.attach_window(window)
+    window.events.closing += api.shutdown
     webview.start(debug=False)
 
 
 def main() -> None:
-    launch_gui()
+    initial = sys.argv[1] if len(sys.argv) > 1 else None
+    launch_gui(initial_project=initial)
 
 
 if __name__ == "__main__":

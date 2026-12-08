@@ -48,8 +48,13 @@ def test_full_install_idempotency_and_zero_hardcoded_passwords(tmp_path: Path) -
     assert report.success is True
     assert report.backup_id != ""
     assert len(list_backups(proj)) == 1
-    # User main.cpp MUST never be overwritten
-    assert (proj / "src" / "main.cpp").read_text(encoding="utf-8") == original_main
+    # User code in main.cpp MUST be preserved while EUFI hooks are auto-injected with managed tags
+    patched_main = (proj / "src" / "main.cpp").read_text(encoding="utf-8")
+    assert "// USER CODE" in patched_main
+    assert "#include <EufiFramework.h> // [eufi-managed]" in patched_main
+    assert "eufi.begin(); // [eufi-managed]" in patched_main
+    assert "eufi.loop(); // [eufi-managed]" in patched_main
+    assert "src/main.cpp" in report.patched_files
     # User's existing lib_deps MUST remain intact alongside EUFI's managed dependency
     ini_text = (proj / "platformio.ini").read_text(encoding="utf-8")
     assert "some/UserLib@^1.0.0" in ini_text

@@ -16,6 +16,7 @@ from installer.core.detector import detect_project
 from installer.core.diagnostics import diagnose_project
 from installer.core.platformio_runner import run_build_test
 from installer.core.security_audit import redact_data, redact_text, sha256_bytes, sha256_file
+from installer.core.source_patcher import inject_eufi_into_source, strip_eufi_from_source
 from installer.core.web_bundler import generate_littlefs_assets, generate_progmem_header
 from installer.models.package import ModuleManifest
 from installer.models.plan import ConflictItem, InstallPlan, PlannedFileAction
@@ -608,6 +609,33 @@ class InstallerEngine:
                     )
                 )
 
+        # Evaluate non-destructive auto-injection in main source file (e.g. src/main.cpp)
+        if project.has_main_source and project.main_source_path:
+            main_path = root / project.main_source_path
+            if main_path.is_file():
+                old_main = main_path.read_text(encoding="utf-8", errors="replace")
+                new_main, src_warnings = inject_eufi_into_source(old_main)
+                warnings.extend(src_warnings)
+                if new_main != old_main:
+                    actions.append(
+                        PlannedFileAction(
+                            path=project.main_source_path,
+                            action="patch",
+                            module_id="eufi-core",
+                            reason="Auto-insert #include <EufiFramework.h>, eufi.begin(), and eufi.loop() without overwriting user code",
+                            diff_preview=_make_diff_preview(old_main, new_main, project.main_source_path),
+                        )
+                    )
+                else:
+                    actions.append(
+                        PlannedFileAction(
+                            path=project.main_source_path,
+                            action="skip",
+                            module_id="eufi-core",
+                            reason="EUFI hooks already present in main source file.",
+                        )
+                    )
+
         # Surface OTA / NAT diagnostic warnings relevant to selected modules
         diag = diagnose_project(project)
         if "eufi-ota" in resolved_ids and not diag.capabilities.get("ota_supported", True):
@@ -763,6 +791,21 @@ class InstallerEngine:
                 else:
                     report.skipped_files.append("platformio.ini")
 
+            # Non-destructively inject EUFI hooks into user main source (src/main.cpp)
+            if project.has_main_source and project.main_source_path:
+                main_path = root / project.main_source_path
+                if main_path.is_file():
+                    old_main = main_path.read_text(encoding="utf-8", errors="replace")
+                    new_main, src_warnings = inject_eufi_into_source(old_main)
+                    for w in src_warnings:
+                        if w not in report.warnings:
+                            report.warnings.append(w)
+                    if new_main != old_main:
+                        main_path.write_text(new_main, encoding="utf-8")
+                        report.patched_files.append(project.main_source_path)
+                    else:
+                        report.skipped_files.append(project.main_source_path)
+
             save_project_state(root, state)
 
             # Optional PlatformIO compile test
@@ -878,6 +921,16 @@ class InstallerEngine:
                     if new_ini != old_ini:
                         ini_path.write_text(new_ini, encoding="utf-8")
                         report.patched_files.append("platformio.ini")
+
+                # Remove only EUFI-managed injected lines from user main source
+                if project.has_main_source and project.main_source_path:
+                    main_path = root / project.main_source_path
+                    if main_path.is_file():
+                        old_main = main_path.read_text(encoding="utf-8", errors="replace")
+                        new_main = strip_eufi_from_source(old_main)
+                        if new_main != old_main:
+                            main_path.write_text(new_main, encoding="utf-8")
+                            report.patched_files.append(project.main_source_path)
             else:
                 # Regenerate facade, config, and platformio.ini for remaining modules
                 resolved_rem, _ = self.catalog.resolve_dependencies(remaining_ids)
@@ -929,6 +982,21 @@ class InstallerEngine:
                     if new_ini != old_ini:
                         ini_path.write_text(new_ini, encoding="utf-8")
                         report.patched_files.append("platformio.ini")
+
+            # Non-destructively inject EUFI hooks into user main source (src/main.cpp)
+            if project.has_main_source and project.main_source_path:
+                main_path = root / project.main_source_path
+                if main_path.is_file():
+                    old_main = main_path.read_text(encoding="utf-8", errors="replace")
+                    new_main, src_warnings = inject_eufi_into_source(old_main)
+                    for w in src_warnings:
+                        if w not in report.warnings:
+                            report.warnings.append(w)
+                    if new_main != old_main:
+                        main_path.write_text(new_main, encoding="utf-8")
+                        report.patched_files.append(project.main_source_path)
+                    else:
+                        report.skipped_files.append(project.main_source_path)
 
             save_project_state(root, state)
             report.success = True

@@ -4,10 +4,26 @@
     projectPath: "",
     selectedEnv: "",
     analysis: null,
-    selectedModules: new Set(["eufi-core", "eufi-device-settings", "eufi-security", "eufi-wifi", "eufi-ap", "eufi-web-dashboard", "eufi-ota"]),
+    selectedModules: new Set([
+      "eufi-core",
+      "eufi-device-settings",
+      "eufi-security",
+      "eufi-wifi",
+      "eufi-ap",
+      "eufi-web-dashboard",
+      "eufi-ota",
+    ]),
     moduleOptions: {},
     lastPlan: null,
     lastReport: null,
+    devices: [],
+    selectedPort: "",
+    pioSeq: 0,
+    pioTimer: null,
+    pioLastAction: "",
+    serialSeq: 0,
+    serialConnected: false,
+    serialTimer: null,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -31,6 +47,9 @@
     document.querySelectorAll(".tab-view").forEach((v) => {
       v.classList.toggle("active", v.id === `tab-${tabId}`);
     });
+    if (tabId === "device") {
+      refreshDevices();
+    }
   }
 
   function api() {
@@ -72,7 +91,6 @@
     state.analysis = res;
     state.selectedEnv = res.project.selected_env || "";
 
-    // Initialize saved module options
     for (const m of res.modules) {
       state.moduleOptions[m.id] = state.moduleOptions[m.id] || {};
       for (const opt of m.options || []) {
@@ -88,6 +106,7 @@
     renderOverview();
     renderModules();
     renderBackups();
+    $("flashProjectHint").textContent = `Projeto ativo: ${res.project.name} (${res.project.selected_env || "default"})`;
     toast(`Projeto '${res.project.name}' analisado com sucesso.`, "ok");
   }
 
@@ -113,38 +132,54 @@
     cb.textContent = d.compatible ? "Compatível" : "Incompatível";
 
     const envSel = $("envSelect");
-    envSel.innerHTML = (p.environments || [])
-      .map((e) => `<option value="${esc(e.name)}" ${e.name === p.selected_env ? "selected" : ""}>${esc(e.name)}</option>`)
-      .join("") || `<option value="">(nenhum)</option>`;
+    envSel.innerHTML =
+      (p.environments || [])
+        .map(
+          (e) =>
+            `<option value="${esc(e.name)}" ${e.name === p.selected_env ? "selected" : ""}>${esc(e.name)}</option>`
+        )
+        .join("") || `<option value="">(nenhum)</option>`;
     envSel.onchange = () => analyzeProject(state.projectPath, envSel.value);
 
-    $("diagnosticsList").innerHTML = (d.items || []).map((item) => `
+    $("diagnosticsList").innerHTML = (d.items || [])
+      .map(
+        (item) => `
       <div class="diag-item ${esc(item.severity)}">
         <div class="diag-title">[${esc(item.severity.toUpperCase())}] ${esc(item.title)}</div>
         <div class="muted">${esc(item.message)}</div>
         ${item.recommendation ? `<div class="diag-rec">Recomendação: ${esc(item.recommendation)}</div>` : ""}
-      </div>`).join("");
+      </div>`
+      )
+      .join("");
   }
 
   function renderModules() {
     const a = state.analysis;
     if (!a) return;
     const grid = $("modulesGrid");
-    grid.innerHTML = a.modules.map((m) => {
-      const checked = state.selectedModules.has(m.id);
-      const optsHtml = (m.options || []).map((o) => {
-        const cur = state.moduleOptions[m.id]?.[o.key] ?? o.default;
-        if (o.option_type === "choice") {
-          return `<div class="opt-row"><span title="${esc(o.description)}">${esc(o.label)}</span>
+    grid.innerHTML = a.modules
+      .map((m) => {
+        const checked = state.selectedModules.has(m.id);
+        const optsHtml = (m.options || [])
+          .map((o) => {
+            const cur = state.moduleOptions[m.id]?.[o.key] ?? o.default;
+            if (o.option_type === "choice") {
+              return `<div class="opt-row"><span title="${esc(o.description)}">${esc(o.label)}</span>
             <select data-opt-mod="${esc(m.id)}" data-opt-key="${esc(o.key)}">
-              ${(o.choices || []).map((c) => `<option value="${esc(c)}" ${String(cur) === String(c) ? "selected" : ""}>${esc(c)}</option>`).join("")}
+              ${(o.choices || [])
+                .map(
+                  (c) =>
+                    `<option value="${esc(c)}" ${String(cur) === String(c) ? "selected" : ""}>${esc(c)}</option>`
+                )
+                .join("")}
             </select></div>`;
-        }
-        return `<div class="opt-row"><span title="${esc(o.description)}">${esc(o.label)}</span>
+            }
+            return `<div class="opt-row"><span title="${esc(o.description)}">${esc(o.label)}</span>
           <input type="${o.option_type === "int" ? "number" : "text"}" data-opt-mod="${esc(m.id)}" data-opt-key="${esc(o.key)}" value="${esc(cur)}" /></div>`;
-      }).join("");
+          })
+          .join("");
 
-      return `
+        return `
         <div class="mod-card ${checked ? "selected" : ""}">
           <div class="mod-top">
             <div>
@@ -164,7 +199,8 @@
           ${optsHtml ? `<div class="mod-opts">${optsHtml}</div>` : ""}
           ${m.installed ? `<div class="row" style="margin-top:auto"><button class="btn btn-danger" data-uninst="${esc(m.id)}">Desinstalar</button></div>` : ""}
         </div>`;
-    }).join("");
+      })
+      .join("");
 
     grid.querySelectorAll("input[data-mod-check]").forEach((cb) => {
       cb.onchange = () => {
@@ -188,14 +224,24 @@
     grid.querySelectorAll("button[data-uninst]").forEach((btn) => {
       btn.onclick = async () => {
         const mid = btn.dataset.uninst;
-        if (!confirm(`Criar backup e desinstalar o módulo '${mid}'? Arquivos do usuário não serão removidos.`)) return;
+        if (
+          !confirm(
+            `Criar backup e desinstalar o módulo '${mid}'? Seu código próprio será preservado.`
+          )
+        )
+          return;
         const res = await api().run_uninstall(state.projectPath, [mid], false);
         if (!res.ok) return toast(res.error, "err");
         state.lastReport = res.report;
         await analyzeProject(state.projectPath, state.selectedEnv);
         renderLastReport();
         switchTab("backups");
-        toast(res.report.success ? `Módulo '${mid}' desinstalado com sucesso.` : res.report.errors.join("; "), res.report.success ? "ok" : "err");
+        toast(
+          res.report.success
+            ? `Módulo '${mid}' desinstalado com sucesso.`
+            : res.report.errors.join("; "),
+          res.report.success ? "ok" : "err"
+        );
       };
     });
   }
@@ -226,27 +272,34 @@
     $("previewStats").innerHTML = `
       <span class="badge ok">Criar: ${s.create}</span>
       <span class="badge info">Atualizar: ${s.update}</span>
-      <span class="badge info">Patch: ${s.patch}</span>
+      <span class="badge info">Patch automático: ${s.patch}</span>
       <span class="badge">Ignorar (inalterados): ${s.skip}</span>
       <span class="badge ${s.conflicts ? "err" : "ok"}">Conflitos: ${s.conflicts}</span>
     `;
 
-    $("previewWarnings").innerHTML = (plan.warnings || []).map((w) =>
-      `<div class="toast warn">${esc(w)}</div>`
-    ).join("");
+    $("previewWarnings").innerHTML = (plan.warnings || [])
+      .map((w) => `<div class="toast warn">${esc(w)}</div>`)
+      .join("");
 
-    $("previewConflicts").innerHTML = (plan.conflicts || []).map((c) =>
-      `<div class="toast err"><strong>Conflito em ${esc(c.path)}:</strong> ${esc(c.reason)} — ${esc(c.resolution_hint)}</div>`
-    ).join("");
+    $("previewConflicts").innerHTML = (plan.conflicts || [])
+      .map(
+        (c) =>
+          `<div class="toast err"><strong>Conflito em ${esc(c.path)}:</strong> ${esc(c.reason)} — ${esc(c.resolution_hint)}</div>`
+      )
+      .join("");
 
-    $("previewActionsList").innerHTML = (plan.file_actions || []).map((a) => `
+    $("previewActionsList").innerHTML = (plan.file_actions || [])
+      .map(
+        (a) => `
       <div class="action-row">
         <div class="action-head">
           <div><code>${esc(a.path)}</code> <span class="muted">(${esc(a.reason)})</span></div>
           <span class="badge ${a.action === "conflict" ? "err" : a.action === "skip" ? "" : "info"}">${esc(a.action.toUpperCase())}</span>
         </div>
         ${a.diff_preview ? `<pre class="code-block">${esc(a.diff_preview)}</pre>` : ""}
-      </div>`).join("");
+      </div>`
+      )
+      .join("");
 
     $("btnConfirmInstall").disabled = !plan.can_proceed;
   }
@@ -270,7 +323,12 @@
       await analyzeProject(state.projectPath, state.selectedEnv);
       renderLastReport();
       switchTab("backups");
-      toast(res.report.success ? "Instalação concluída com backup!" : "Instalação falhou — verifique o relatório.", res.report.success ? "ok" : "err");
+      toast(
+        res.report.success
+          ? "Instalação concluída (backup criado e main.cpp integrado automaticamente)!"
+          : "Instalação falhou — verifique o relatório.",
+        res.report.success ? "ok" : "err"
+      );
     } finally {
       btn.disabled = false;
       btn.textContent = "Criar Backup & Instalar Módulos";
@@ -283,14 +341,16 @@
     $("lastReportCard").style.display = "block";
     const b = $("reportStatusBadge");
     b.className = `badge ${r.success ? "ok" : "err"}`;
-    b.textContent = r.success ? `${r.operation.toUpperCase()} OK` : `${r.operation.toUpperCase()} FALHOU`;
+    b.textContent = r.success
+      ? `${r.operation.toUpperCase()} OK`
+      : `${r.operation.toUpperCase()} FALHOU`;
 
     let html = `
       <div class="stats-row">
         <span class="badge info">Backup: ${esc(r.backup_id || "—")}</span>
         <span class="badge ok">Criados: ${r.created_files.length}</span>
         <span class="badge info">Atualizados: ${r.updated_files.length}</span>
-        <span class="badge info">Patched: ${r.patched_files.length}</span>
+        <span class="badge info">Patched: ${r.patched_files.length} (${esc((r.patched_files || []).join(", ") || "nenhum")})</span>
         <span class="badge">Removidos: ${r.removed_files.length}</span>
         <span class="badge">Ignorados: ${r.skipped_files.length}</span>
       </div>`;
@@ -306,12 +366,8 @@
       if (bt.output) html += `<pre class="code-block">${esc(bt.output)}</pre>`;
     }
     $("reportDetails").innerHTML = html;
-    if (r.integration_snippet) {
-      $("snippetWrap").style.display = "block";
-      $("integrationSnippet").textContent = r.integration_snippet;
-    } else {
-      $("snippetWrap").style.display = "none";
-    }
+    $("autoInjectNote").style.display =
+      r.operation === "install" && r.success ? "block" : "none";
   }
 
   function renderBackups() {
@@ -321,25 +377,253 @@
       list.innerHTML = `<p class="muted">Nenhum backup criado ainda para este projeto.</p>`;
       return;
     }
-    list.innerHTML = a.backups.map((bk) => `
+    list.innerHTML = a.backups
+      .map(
+        (bk) => `
       <div class="backup-row">
         <div>
           <strong>${esc(bk.backup_id)}</strong>
           <div class="muted">${esc(bk.created_at)} · Motivo: ${esc(bk.reason)} · ${bk.file_count} arquivos (${Math.round(bk.size_bytes / 1024)} KB)</div>
         </div>
         <button class="btn btn-secondary" data-restore="${esc(bk.backup_id)}">Restaurar</button>
-      </div>`).join("");
+      </div>`
+      )
+      .join("");
 
     list.querySelectorAll("button[data-restore]").forEach((btn) => {
       btn.onclick = async () => {
         const bid = btn.dataset.restore;
-        if (!confirm(`Restaurar o projeto exatamente para o estado do backup '${bid}'?`)) return;
+        if (
+          !confirm(
+            `Restaurar o projeto exatamente para o estado do backup '${bid}'?`
+          )
+        )
+          return;
         const res = await api().restore_project_backup(state.projectPath, bid);
         if (!res.ok) return toast(`Falha na restauração: ${res.error}`, "err");
         await analyzeProject(state.projectPath, state.selectedEnv);
         toast(`Backup '${bid}' restaurado com sucesso.`, "ok");
       };
     });
+  }
+
+  // --- DEVICES, COMPILE/FLASH & LIVE SERIAL MONITOR ---
+
+  async function refreshDevices() {
+    const res = await api().list_devices();
+    if (!res.ok) {
+      toast(`Erro ao listar dispositivos: ${res.error}`, "err");
+      return;
+    }
+    state.devices = res.devices || [];
+
+    if (
+      !state.selectedPort ||
+      !state.devices.some((d) => d.port === state.selectedPort)
+    ) {
+      const preferred =
+        state.devices.find((d) => d.is_likely_esp) || state.devices[0];
+      state.selectedPort = preferred ? preferred.port : "";
+    }
+    renderDevices();
+  }
+
+  function renderDevices() {
+    const list = $("devicesList");
+    const sel = $("portSelect");
+
+    if (!state.devices.length) {
+      list.innerHTML = `<div class="muted">Nenhum dispositivo serial detectado. Conecte o ESP32 via USB e clique em <strong>Atualizar Portas</strong>.</div>`;
+      sel.innerHTML = `<option value="">(nenhuma porta detectada)</option>`;
+      return;
+    }
+
+    list.innerHTML = state.devices
+      .map(
+        (d) => `
+      <div class="device-card ${d.port === state.selectedPort ? "selected" : ""}" data-port="${esc(d.port)}">
+        <div>
+          <strong>${esc(d.port)}</strong>
+          <div class="muted">${esc(d.description || "Porta Serial")}</div>
+          <div class="muted" style="font-size:0.74rem">${esc(d.hwid)}</div>
+        </div>
+        <span class="badge ${d.is_likely_esp ? "ok" : ""}">${d.is_likely_esp ? "ESP / USB-UART" : "Serial"}</span>
+      </div>`
+      )
+      .join("");
+
+    list.querySelectorAll(".device-card").forEach((card) => {
+      card.onclick = () => {
+        state.selectedPort = card.dataset.port;
+        renderDevices();
+      };
+    });
+
+    sel.innerHTML = state.devices
+      .map(
+        (d) =>
+          `<option value="${esc(d.port)}" ${d.port === state.selectedPort ? "selected" : ""}>${esc(d.port)} — ${esc(d.description)}</option>`
+      )
+      .join("");
+    sel.onchange = () => {
+      state.selectedPort = sel.value;
+      renderDevices();
+    };
+  }
+
+  async function startPio(action) {
+    if (!state.projectPath) {
+      toast("Selecione e analise um projeto antes de compilar ou gravar.", "warn");
+      return;
+    }
+    if ((action === "upload" || action === "uploadfs") && !state.selectedPort) {
+      toast("Conecte e selecione uma porta COM para fazer upload.", "warn");
+      return;
+    }
+
+    const speedVal = $("uploadSpeedSelect").value;
+    const speed = speedVal ? Number(speedVal) : null;
+    const consoleEl = $("pioConsole");
+    consoleEl.textContent = "";
+    state.pioSeq = 0;
+    state.pioLastAction = action;
+
+    const res = await api().start_pio_action(
+      state.projectPath,
+      action,
+      state.selectedEnv || null,
+      state.selectedPort || null,
+      speed
+    );
+    if (!res.ok) {
+      toast(res.error, "err");
+      consoleEl.textContent = `ERRO: ${res.error}`;
+      return;
+    }
+
+    setPioBusy(true, action);
+    if (state.pioTimer) clearInterval(state.pioTimer);
+    state.pioTimer = setInterval(pollPio, 300);
+  }
+
+  function setPioBusy(busy, action = "") {
+    $("btnPioCompile").disabled = busy;
+    $("btnPioUpload").disabled = busy;
+    $("btnPioUploadFs").disabled = busy;
+    $("btnPioCancel").style.display = busy ? "inline-block" : "none";
+    const badge = $("pioStatusBadge");
+    if (busy) {
+      badge.className = "badge info";
+      badge.textContent = `Executando ${action}...`;
+    }
+  }
+
+  async function pollPio() {
+    const res = await api().poll_pio_output(state.pioSeq);
+    if (!res.ok) return;
+    const consoleEl = $("pioConsole");
+    if (res.lines && res.lines.length) {
+      consoleEl.textContent += (consoleEl.textContent ? "\n" : "") + res.lines.join("\n");
+      consoleEl.scrollTop = consoleEl.scrollHeight;
+      state.pioSeq = res.seq;
+    }
+    if (!res.running) {
+      clearInterval(state.pioTimer);
+      state.pioTimer = null;
+      setPioBusy(false);
+      const ok = res.returncode === 0;
+      const badge = $("pioStatusBadge");
+      badge.className = `badge ${ok ? "ok" : "err"}`;
+      badge.textContent = ok ? `${res.action.toUpperCase()} OK` : `${res.action.toUpperCase()} FALHOU`;
+      toast(
+        ok
+          ? `${res.action.toUpperCase()} concluído com sucesso!`
+          : `${res.action.toUpperCase()} falhou (código ${res.returncode}).`,
+        ok ? "ok" : "err"
+      );
+      if (
+        ok &&
+        state.pioLastAction === "upload" &&
+        $("chkAutoMonitorAfterFlash").checked &&
+        state.selectedPort
+      ) {
+        await connectSerial();
+      }
+    }
+  }
+
+  async function connectSerial() {
+    if (!state.selectedPort) {
+      toast("Selecione uma porta COM para o monitor serial.", "warn");
+      return;
+    }
+    const baud = Number($("baudSelect").value) || 115200;
+    const res = await api().serial_connect(state.selectedPort, baud);
+    if (!res.ok) {
+      toast(res.error, "err");
+      return;
+    }
+    state.serialConnected = true;
+    updateSerialUi(true, state.selectedPort, baud);
+    if (!state.serialTimer) {
+      state.serialTimer = setInterval(pollSerial, 250);
+    }
+  }
+
+  async function disconnectSerial() {
+    await api().serial_disconnect();
+    state.serialConnected = false;
+    updateSerialUi(false, "", 0);
+  }
+
+  function updateSerialUi(connected, port, baud) {
+    const badge = $("serialStatusBadge");
+    const btn = $("btnSerialToggle");
+    if (connected) {
+      badge.className = "badge ok";
+      badge.textContent = `Conectado (${port} @ ${baud})`;
+      btn.textContent = "Desconectar";
+      btn.className = "btn btn-danger";
+    } else {
+      badge.className = "badge";
+      badge.textContent = "Desconectado";
+      btn.textContent = "Conectar Serial";
+      btn.className = "btn btn-primary";
+    }
+  }
+
+  async function pollSerial() {
+    const res = await api().poll_serial(state.serialSeq);
+    if (!res.ok) return;
+    if (res.connected !== state.serialConnected) {
+      state.serialConnected = res.connected;
+      updateSerialUi(res.connected, res.port, res.baudrate);
+    }
+    if (res.lines && res.lines.length) {
+      const el = $("serialConsole");
+      if (el.textContent === "Monitor serial desconectado.") el.textContent = "";
+      el.textContent += (el.textContent ? "\n" : "") + res.lines.join("\n");
+      if ($("chkSerialAutoScroll").checked) {
+        el.scrollTop = el.scrollHeight;
+      }
+      state.serialSeq = res.seq;
+    }
+
+    const pills = $("detectedNetworkPills");
+    let pillHtml = "";
+    if (res.detected_ap_ssid) {
+      pillHtml += `<span class="badge info">AP: ${esc(res.detected_ap_ssid)}</span>`;
+    }
+    for (const ip of res.detected_ips || []) {
+      pillHtml += `<button class="btn btn-secondary" style="padding:3px 9px;font-size:0.75rem" data-open-ip="http://${esc(ip)}">Abrir http://${esc(ip)}</button>`;
+    }
+    if (pills.dataset.lastHtml !== pillHtml) {
+      pills.dataset.lastHtml = pillHtml;
+      pills.innerHTML = pillHtml;
+      pills.querySelectorAll("button[data-open-ip]").forEach((btn) => {
+        btn.onclick = () => api().open_url_in_browser(btn.dataset.openIp);
+      });
+    }
   }
 
   // Wire UI events
@@ -352,6 +636,7 @@
   $("btnEmptySample").onclick = loadSample;
   $("btnAnalyze").onclick = () => analyzeProject();
   $("btnGoModules").onclick = () => switchTab("modules");
+  $("btnGoFlashFromReport").onclick = () => switchTab("device");
   $("btnSelectRecommended").onclick = () => {
     if (!state.analysis) return;
     state.selectedModules = new Set(state.analysis.modules.map((m) => m.id));
@@ -363,10 +648,39 @@
   $("btnConfirmInstall").onclick = confirmInstall;
   $("btnRefreshBackups").onclick = () => analyzeProject(state.projectPath, state.selectedEnv);
 
+  $("btnRefreshDevices").onclick = refreshDevices;
+  $("btnPioCompile").onclick = () => startPio("compile");
+  $("btnPioUpload").onclick = () => startPio("upload");
+  $("btnPioUploadFs").onclick = () => startPio("uploadfs");
+  $("btnPioCancel").onclick = () => api().cancel_pio_action();
+
+  $("btnSerialToggle").onclick = () => {
+    if (state.serialConnected) disconnectSerial();
+    else connectSerial();
+  };
+  $("btnSerialReset").onclick = async () => {
+    const r = await api().serial_reset_esp();
+    if (!r.ok) toast(r.error, "warn");
+  };
+  $("btnSerialClear").onclick = async () => {
+    await api().serial_clear();
+    $("serialConsole").textContent = "";
+  };
+  $("serialSendForm").onsubmit = async (ev) => {
+    ev.preventDefault();
+    const inp = $("serialSendInput");
+    const txt = inp.value;
+    if (!txt) return;
+    const r = await api().serial_send(txt);
+    if (!r.ok) return toast(r.error, "warn");
+    inp.value = "";
+  };
+
   window.addEventListener("pywebviewready", async () => {
     try {
       state.meta = await api().get_app_meta();
       $("versionLabel").textContent = `v${state.meta.version} · ESP32 Arduino / PlatformIO`;
+      await refreshDevices();
       if (state.meta.initial_project) {
         $("projectPathInput").value = state.meta.initial_project;
         await analyzeProject(state.meta.initial_project);

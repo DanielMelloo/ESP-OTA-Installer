@@ -43,21 +43,28 @@
         <span class="step-num">3</span>
         <div>
           <div class="step-name">Prévia & Instalação</div>
-          <div class="step-desc">Arquivos, conflitos e backup</div>
+          <div class="step-desc">Arquivos, auto-injeção e backup</div>
+        </div>
+      </button>
+      <button class="step-btn" data-tab="device">
+        <span class="step-num">4</span>
+        <div>
+          <div class="step-name">Dispositivo & Flash</div>
+          <div class="step-desc">Portas COM, upload e serial</div>
         </div>
       </button>
       <button class="step-btn" data-tab="backups">
-        <span class="step-num">4</span>
+        <span class="step-num">5</span>
         <div>
           <div class="step-name">Relatório & Backups</div>
-          <div class="step-desc">Logs, snippet e restauração</div>
+          <div class="step-desc">Logs, histórico e restauração</div>
         </div>
       </button>
 
       <div class="sidebar-footer">
         <div class="policy-box">
-          <strong>Princípio Central</strong>
-          <p>Backup obrigatório antes de qualquer alteração. Zero sobrescrita silenciosa de arquivos do usuário e zero senha padrão universal.</p>
+          <strong>100% Automático & Reversível</strong>
+          <p>Backup obrigatório antes de alterar. Apenas adiciona linhas demarcadas (<code>// [eufi-managed]</code>) sem sobrescrever seu código, e zero senha padrão universal.</p>
         </div>
       </div>
     </aside>
@@ -69,7 +76,7 @@
       <section id="tab-overview" class="tab-view active">
         <div id="emptyState" class="card empty-card">
           <h2>Selecione um projeto ESP32 para começar</h2>
-          <p class="muted">O Installer detecta automaticamente <code>platformio.ini</code>, placa, framework, partições OTA, conflitos potenciais e módulos já instalados.</p>
+          <p class="muted">O Installer detecta automaticamente <code>platformio.ini</code>, placa, framework, partições OTA, injeta <code>eufi.begin()</code>/<code>loop()</code> sem sobrescrever seu código e permite gravar direto no ESP32.</p>
           <div class="row">
             <button class="btn btn-primary" id="btnEmptyBrowse">Selecionar Pasta do Projeto</button>
             <button class="btn btn-secondary" id="btnEmptySample">Abrir Projeto de Exemplo ESP32</button>
@@ -134,7 +141,7 @@
           <div class="card-head">
             <div>
               <h2>Prévia das Alterações (Dry-Run)</h2>
-              <p class="muted" id="previewSubtitle">Revise cada arquivo que será criado, atualizado ou ajustado antes de confirmar.</p>
+              <p class="muted" id="previewSubtitle">Revise cada arquivo que será criado ou ajustado (incluindo a auto-injeção não destrutiva no <code>src/main.cpp</code>) antes de confirmar.</p>
             </div>
             <button class="btn btn-secondary" id="btnRefreshPreview">Recalcular Prévia</button>
           </div>
@@ -160,18 +167,113 @@
         </div>
       </section>
 
-      <!-- TAB 4: REPORT & BACKUPS -->
+      <!-- TAB 4: DEVICES, COMPILE/FLASH & SERIAL MONITOR -->
+      <section id="tab-device" class="tab-view">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>Dispositivos Conectados (USB / Serial)</h2>
+              <p class="muted">Detecta automaticamente ESP32 conectados na máquina para compilar, gravar e monitorar sem sair do app.</p>
+            </div>
+            <button class="btn btn-secondary" id="btnRefreshDevices">Atualizar Portas</button>
+          </div>
+          <div id="devicesList" class="devices-list"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h3>Compilação & Upload (PlatformIO)</h3>
+              <p class="muted" id="flashProjectHint">Selecione um projeto para compilar e gravar no ESP conectado.</p>
+            </div>
+            <span class="badge" id="pioStatusBadge">Ocioso</span>
+          </div>
+
+          <div class="flash-controls">
+            <label class="inline-label">
+              <span>Porta:</span>
+              <select id="portSelect"></select>
+            </label>
+            <label class="inline-label">
+              <span>Velocidade Upload:</span>
+              <select id="uploadSpeedSelect">
+                <option value="">Automático (padrão)</option>
+                <option value="115200">115200 (estável CH9102/CH340)</option>
+                <option value="460800">460800 (rápido)</option>
+                <option value="921600">921600 (máximo)</option>
+              </select>
+            </label>
+            <label class="checkbox-label">
+              <input type="checkbox" id="chkAutoMonitorAfterFlash" checked />
+              <span>Abrir Monitor Serial após Upload</span>
+            </label>
+          </div>
+
+          <div class="row" style="margin-top:12px">
+            <button class="btn btn-secondary" id="btnPioCompile">Compilar Firmware</button>
+            <button class="btn btn-primary" id="btnPioUpload">Compilar & Subir pro ESP</button>
+            <button class="btn btn-secondary" id="btnPioUploadFs" title="Use apenas se escolheu modo LittleFS no Web Dashboard">Subir Filesystem (LittleFS)</button>
+            <button class="btn btn-danger" id="btnPioCancel" style="display:none">Cancelar</button>
+          </div>
+
+          <pre class="terminal" id="pioConsole">Pronto para compilar ou gravar no ESP32.</pre>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h3>Monitor Serial ao Vivo</h3>
+              <p class="muted">Visualize o boot, SSID do Access Point e IP do ESP32 em tempo real.</p>
+            </div>
+            <div class="row">
+              <span class="badge" id="serialStatusBadge">Desconectado</span>
+              <div id="detectedNetworkPills" class="row"></div>
+            </div>
+          </div>
+
+          <div class="row" style="margin-bottom:10px">
+            <label class="inline-label">
+              <span>Baud:</span>
+              <select id="baudSelect">
+                <option value="115200" selected>115200</option>
+                <option value="9600">9600</option>
+                <option value="74880">74880</option>
+                <option value="230400">230400</option>
+                <option value="460800">460800</option>
+                <option value="921600">921600</option>
+              </select>
+            </label>
+            <button class="btn btn-primary" id="btnSerialToggle">Conectar Serial</button>
+            <button class="btn btn-secondary" id="btnSerialReset">Resetar ESP</button>
+            <button class="btn btn-ghost" id="btnSerialClear">Limpar</button>
+            <label class="checkbox-label" style="margin-left:auto">
+              <input type="checkbox" id="chkSerialAutoScroll" checked />
+              <span>Auto-scroll</span>
+            </label>
+          </div>
+
+          <pre class="terminal terminal-serial" id="serialConsole">Monitor serial desconectado.</pre>
+
+          <form id="serialSendForm" class="serial-send-row">
+            <input type="text" id="serialSendInput" placeholder="Enviar comando via serial (Enter)..." />
+            <button type="submit" class="btn btn-secondary">Enviar</button>
+          </form>
+        </div>
+      </section>
+
+      <!-- TAB 5: REPORT & BACKUPS -->
       <section id="tab-backups" class="tab-view">
         <div class="card" id="lastReportCard" style="display:none">
           <div class="card-head">
             <h2>Relatório da Última Operação</h2>
-            <span class="badge" id="reportStatusBadge">—</span>
+            <div class="row">
+              <span class="badge" id="reportStatusBadge">—</span>
+              <button class="btn btn-primary" id="btnGoFlashFromReport">Gravar no ESP32 →</button>
+            </div>
           </div>
           <div id="reportDetails"></div>
-          <div id="snippetWrap" style="margin-top:14px">
-            <h3>Integração no seu <code>src/main.cpp</code></h3>
-            <p class="muted">O Installer nunca sobrescreve seu <code>src/main.cpp</code>. Inclua o framework e chame <code>begin()</code> / <code>loop()</code>:</p>
-            <pre class="code-block" id="integrationSnippet"></pre>
+          <div id="autoInjectNote" class="toast ok" style="margin-top:12px; display:none">
+            Integração automática aplicada no <code>src/main.cpp</code> com marcadores <code>// [eufi-managed]</code> — nenhuma linha do seu código foi sobrescrita. Você já pode compilar e subir direto na aba <strong>Dispositivo & Flash</strong>!
           </div>
         </div>
 
