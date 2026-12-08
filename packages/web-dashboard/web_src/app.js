@@ -161,6 +161,7 @@
       if (state.activeTab === "overview") return await renderOverview(vc);
       if (state.activeTab === "wifi") return await renderWifi(vc);
       if (state.activeTab === "ap") return await renderAp(vc);
+      if (state.activeTab === "nat") return await renderNat(vc);
       if (state.activeTab === "security") return await renderSecurity(vc);
       if (state.activeTab === "ota") return await renderOta(vc);
       if (state.activeTab === "settings") return await renderSettings(vc);
@@ -298,6 +299,44 @@
         await api("/api/ap/config", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
         showBanner("Access Point settings updated.", "ok");
         renderAp(vc);
+      } catch (e) { showBanner(e.message, "err"); }
+    };
+  }
+
+  async function renderNat(vc) {
+    const st = await api("/api/nat/status");
+    vc.innerHTML = `
+      <div class="banner ${st.active ? "ok" : st.supported ? "info" : "warn"}">${escapeHtml(st.note || "Internet Routing (NAT)")}</div>
+      <div class="card">
+        <h2>Internet Routing (NAT)</h2>
+        <div class="kv"><span>SDK NAPT Support</span><strong>${st.supported ? "Available" : "Not Compiled in SDK"}</strong></div>
+        <div class="kv"><span>NAT Status</span><strong>${st.active ? "Active (Sharing Internet)" : "Inactive"}</strong></div>
+        <div class="kv"><span>Upstream STA IP / DNS</span><strong>${escapeHtml(st.sta_ip || "—")} / ${escapeHtml(st.sta_dns || "—")}</strong></div>
+        <div class="kv"><span>AP Gateway IP / Clients</span><strong>${escapeHtml(st.ap_ip || "—")} (${st.ap_clients || 0})</strong></div>
+      </div>
+      <div class="card">
+        <h3>Configure Internet Sharing</h3>
+        <form id="natForm">
+          <label class="field"><span>Enable NAT Internet Sharing</span>
+            <select id="natEnabled">
+              <option value="true" ${st.enabled ? "selected" : ""}>Enabled (when STA connected & AP+STA active)</option>
+              <option value="false" ${!st.enabled ? "selected" : ""}>Disabled</option>
+            </select>
+          </label>
+          <label class="field"><span>AP Subnet Gateway IP</span><input id="natApIp" value="${escapeHtml(st.ap_subnet_ip || "192.168.40.1")}" required /></label>
+          <button class="btn btn-primary" type="submit" ${!st.supported ? "disabled" : ""}>Save NAT Settings</button>
+        </form>
+      </div>`;
+    $("natForm").onsubmit = async (ev) => {
+      ev.preventDefault();
+      try {
+        await api("/api/nat/config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ enabled: $("natEnabled").value === "true", ap_subnet_ip: $("natApIp").value }),
+        });
+        showBanner("Internet Routing (NAT) configuration updated.", "ok");
+        renderNat(vc);
       } catch (e) { showBanner(e.message, "err"); }
     };
   }

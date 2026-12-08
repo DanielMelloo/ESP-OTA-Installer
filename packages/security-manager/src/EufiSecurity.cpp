@@ -1,5 +1,6 @@
 #include "EufiSecurity.h"
 
+#include <esp_random.h>
 #include <esp_system.h>
 #include <mbedtls/sha256.h>
 

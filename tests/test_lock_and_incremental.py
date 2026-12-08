@@ -119,3 +119,44 @@ def test_incremental_addition_works_even_when_state_json_missing(tmp_path: Path)
     facade = (proj / "lib" / "eufi" / "EufiFramework.h").read_text(encoding="utf-8")
     assert "EufiWifiManager" in facade
     assert "EufiApManager" in facade
+
+
+def test_nat_router_auto_upgrades_and_reverts_platformio_platform(tmp_path: Path) -> None:
+    proj = _make_project(tmp_path)
+    original_ini = (proj / "platformio.ini").read_text(encoding="utf-8")
+    engine = InstallerEngine()
+
+    plan = engine.preview_install(proj, selected_modules=["eufi-nat-router"])
+    assert plan.can_proceed is True
+    assert {"eufi-core", "eufi-wifi", "eufi-ap", "eufi-nat-router"} == set(plan.resolved_modules)
+    ini_action = next(a for a in plan.file_actions if a.path == "platformio.ini")
+    assert "pioarduino" in ini_action.diff_preview
+
+    rep = engine.install(proj, selected_modules=["eufi-nat-router"])
+    assert rep.success is True
+    upgraded_ini = (proj / "platformio.ini").read_text(encoding="utf-8")
+    assert "pioarduino/platform-espressif32" in upgraded_ini
+    assert "; [eufi-backup-platform] platform = espressif32" in upgraded_ini
+
+    # Diagnostics now recognize pioarduino as NAT-capable
+    diag = diagnose_project(detect_project(proj))
+    assert diag.compatible is True
+    assert diag.capabilities["nat_routing_enabled"] is True
+
+    # Config header has NAT defines
+    cfg = (proj / "lib" / "eufi" / "EufiConfig.h").read_text(encoding="utf-8")
+    assert "#define EUFI_MODULE_NAT_ROUTER 1" in cfg
+    assert '#define EUFI_NAT_AP_IP "192.168.40.1"' in cfg
+
+    # Uninstalling eufi-nat-router cleanly restores original `platform = espressif32`
+    uninst = engine.uninstall(proj, module_ids=["eufi-nat-router"])
+    assert uninst.success is True
+    reverted_ini = (proj / "platformio.ini").read_text(encoding="utf-8")
+    assert "pioarduino" not in reverted_ini
+    assert "platform = espressif32" in reverted_ini
+    assert "; [eufi-backup-platform]" not in reverted_ini
+
+    # Full uninstall restores exact original platformio.ini
+    uninst_all = engine.uninstall(proj, module_ids=["eufi-ap", "eufi-wifi", "eufi-core"])
+    assert uninst_all.success is True
+    assert (proj / "platformio.ini").read_text(encoding="utf-8").strip() == original_ini.strip()

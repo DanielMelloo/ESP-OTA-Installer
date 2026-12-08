@@ -1,0 +1,64 @@
+{
+  "id": "eufi-nat-router",
+  "name": "Internet Routing (NAT)",
+  "version": "1.0.0",
+  "description": "Optional Wi-Fi internet sharing / NAT router between STA and AP interfaces (requires Arduino-ESP32 3.x / pioarduino with lwIP NAPT).",
+  "category": "network",
+  "trust_level": "official",
+  "author": "EUFI Project",
+  "required": false,
+  "compatibility": {
+    "platforms": ["espressif32", "pioarduino"],
+    "frameworks": ["arduino"],
+    "boards": ["esp32*"],
+    "min_flash_mb": 4,
+    "notes": "Requires Arduino-ESP32 3.x (pioarduino) or custom lwIP IP_NAPT build. Installer can upgrade platformio.ini automatically and reversibly."
+  },
+  "dependencies": {
+    "modules": ["eufi-core", "eufi-wifi", "eufi-ap"],
+    "pio_lib_deps": [],
+    "build_flags": []
+  },
+  "files": [
+    {"source": "src/EufiNatRouter.h", "target": "lib/eufi/EufiNatRouter.h", "kind": "code"},
+    {"source": "src/EufiNatRouter.cpp", "target": "lib/eufi/EufiNatRouter.cpp", "kind": "code"}
+  ],
+  "web": {
+    "has_ui": true,
+    "section_id": "nat",
+    "section_title": "Internet Routing",
+    "api_endpoints": [
+      "GET /api/nat/status",
+      "POST /api/nat/config"
+    ]
+  },
+  "options": [
+    {
+      "key": "auto_upgrade_platform",
+      "label": "Instalar/Atualizar SDK p/ Arduino 3.x (NAT)",
+      "type": "bool",
+      "default": true,
+      "description": "Atualiza automaticamente platform no platformio.ini para pioarduino (Arduino-ESP32 3.x com NAPT) de forma reversível."
+    },
+    {
+      "key": "enabled_by_default",
+      "label": "Ativar compartilhamento ao iniciar",
+      "type": "bool",
+      "default": true,
+      "description": "Habilita NAT automaticamente quando STA estiver conectado e modo AP+STA ativo."
+    },
+    {
+      "key": "ap_subnet_ip",
+      "label": "IP da Sub-rede do AP",
+      "type": "string",
+      "default": "192.168.40.1",
+      "description": "IP/gateway do AP usado no modo roteador para evitar conflito com roteadores 192.168.0.x / 192.168.1.x."
+    }
+  ],
+  "cpp": {
+    "header": "EufiNatRouter.h",
+    "class": "EufiNatRouter",
+    "instance": "natRouter",
+    "define": "EUFI_MODULE_NAT_ROUTER"
+  }
+}

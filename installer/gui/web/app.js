@@ -132,12 +132,15 @@
     state.analysis = res;
     state.selectedEnv = res.project.selected_env || "";
 
-    // If project already has EUFI modules, pre-select installed modules so user clearly sees what is new to add
+    // If project already has EUFI modules, pre-select installed modules so user clearly sees what is new to add.
+    // On fresh projects, pre-select standard suite while keeping opt-in NAT Router unchecked by default (PRD §7).
     const installedIds = res.modules.filter((m) => m.installed).map((m) => m.id);
     if (installedIds.length > 0) {
       state.selectedModules = new Set(installedIds);
     } else {
-      state.selectedModules = new Set(res.modules.map((m) => m.id));
+      state.selectedModules = new Set(
+        res.modules.filter((m) => m.id !== "eufi-nat-router").map((m) => m.id)
+      );
     }
 
     for (const m of res.modules) {
@@ -230,6 +233,10 @@
         const optsHtml = (m.options || [])
           .map((o) => {
             const cur = state.moduleOptions[m.id]?.[o.key] ?? o.default;
+            if (o.option_type === "bool") {
+              return `<div class="opt-row"><span title="${esc(o.description)}">${esc(o.label)}</span>
+            <input type="checkbox" style="width:auto" data-opt-mod="${esc(m.id)}" data-opt-key="${esc(o.key)}" ${cur ? "checked" : ""} /></div>`;
+            }
             if (o.option_type === "choice") {
               return `<div class="opt-row"><span title="${esc(o.description)}">${esc(o.label)}</span>
             <select data-opt-mod="${esc(m.id)}" data-opt-key="${esc(o.key)}">
@@ -285,7 +292,12 @@
       el.onchange = () => {
         const mid = el.dataset.optMod;
         const key = el.dataset.optKey;
-        const val = el.type === "number" ? Number(el.value) : el.value;
+        const val =
+          el.type === "checkbox"
+            ? el.checked
+            : el.type === "number"
+              ? Number(el.value)
+              : el.value;
         state.moduleOptions[mid] = state.moduleOptions[mid] || {};
         state.moduleOptions[mid][key] = val;
       };

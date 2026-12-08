@@ -3,7 +3,7 @@
 #include <WiFi.h>
 
 bool EufiApManager::isNatRoutingSupported() {
-#if defined(IP_NAPT) && IP_NAPT
+#if (defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR >= 3) || (defined(IP_NAPT) && IP_NAPT)
     return true;
 #else
     return false;

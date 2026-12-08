@@ -27,6 +27,10 @@ from installer.models.state import InstalledModuleRecord, OperationReport, Proje
 MANAGED_START = "; >>> EUFI MANAGED START"
 MANAGED_END = "; <<< EUFI MANAGED END"
 MANAGED_INLINE_TAG = "; [eufi-managed]"
+PLATFORM_BACKUP_PREFIX = "; [eufi-backup-platform] "
+PIOARDUINO_PLATFORM_URL = (
+    "https://github.com/pioarduino/platform-espressif32/releases/download/stable/platform-espressif32.zip"
+)
 
 
 def _utc_now() -> str:
@@ -70,7 +74,7 @@ def _make_diff_preview(old_text: str, new_text: str, rel_path: str, max_lines: i
 
 
 def _strip_eufi_managed_lines(ini_text: str) -> str:
-    """Remove previously injected EUFI managed blocks and inline-tagged lines."""
+    """Remove previously injected EUFI managed blocks/lines and restore backed-up platform lines."""
     lines = ini_text.splitlines()
     out: list[str] = []
     inside_block = False
@@ -86,6 +90,10 @@ def _strip_eufi_managed_lines(ini_text: str) -> str:
             continue
         if MANAGED_INLINE_TAG in line:
             continue
+        if stripped.startswith(PLATFORM_BACKUP_PREFIX):
+            # Restore user's original platform line verbatim
+            out.append(line.replace(PLATFORM_BACKUP_PREFIX, "", 1))
+            continue
         out.append(line)
     # Trim trailing excessive blank lines
     result = "\n".join(out).rstrip() + "\n"
@@ -98,10 +106,11 @@ def _patch_platformio_ini(
     lib_deps: list[str],
     build_flags: list[str],
     use_littlefs: bool = False,
+    upgrade_platform_for_nat: bool = False,
 ) -> str:
     """Cleanly apply or remove EUFI settings in platformio.ini without clobbering user entries."""
     cleaned = _strip_eufi_managed_lines(ini_text)
-    if not lib_deps and not build_flags and not use_littlefs:
+    if not lib_deps and not build_flags and not use_littlefs and not upgrade_platform_for_nat:
         return cleaned
 
     lines = cleaned.splitlines()
@@ -123,6 +132,22 @@ def _patch_platformio_ini(
         return cleaned
 
     section_lines = lines[sec_start:sec_end]
+
+    # Reversible platform upgrade to Arduino-ESP32 3.x (pioarduino) when NAT Router requires NAPT
+    if upgrade_platform_for_nat:
+        new_sec: list[str] = []
+        upgraded = False
+        for ln in section_lines:
+            if not upgraded and re.match(r"^\s*platform\s*=", ln):
+                if "pioarduino" in ln.lower():
+                    new_sec.append(ln)
+                else:
+                    new_sec.append(f"{PLATFORM_BACKUP_PREFIX}{ln}")
+                    new_sec.append(f"platform = {PIOARDUINO_PLATFORM_URL} {MANAGED_INLINE_TAG}")
+                upgraded = True
+            else:
+                new_sec.append(ln)
+        section_lines = new_sec
 
     def _inject_list_option(sec: list[str], key: str, values: list[str]) -> tuple[list[str], bool]:
         if not values:
@@ -278,6 +303,13 @@ def _generate_eufi_config_h(
         ap_max_conn = int(ap_opts.get("max_connections", 4))
         lines.append(f"#define EUFI_AP_DEFAULT_CHANNEL {ap_channel}")
         lines.append(f"#define EUFI_AP_MAX_CONNECTIONS {ap_max_conn}")
+
+    if "eufi-nat-router" in ids:
+        nat_opts = options.get("eufi-nat-router", {})
+        nat_enabled = bool(nat_opts.get("enabled_by_default", True))
+        nat_ap_ip = str(nat_opts.get("ap_subnet_ip", "192.168.40.1"))
+        lines.append(f"#define EUFI_NAT_ENABLED_DEFAULT {1 if nat_enabled else 0}")
+        lines.append(f'#define EUFI_NAT_AP_IP "{nat_ap_ip}"')
 
     return "\n".join(lines) + "\n"
 
@@ -632,12 +664,17 @@ class InstallerEngine:
                 "eufi-web-dashboard" in resolved_ids
                 and str(merged_options.get("eufi-web-dashboard", {}).get("storage_mode", "progmem")).lower() == "littlefs"
             )
+            upgrade_nat_platform = (
+                "eufi-nat-router" in resolved_ids
+                and bool(merged_options.get("eufi-nat-router", {}).get("auto_upgrade_platform", True))
+            )
             new_ini = _patch_platformio_ini(
                 old_ini,
                 env_name=project.selected_env,
                 lib_deps=pio_lib_deps,
                 build_flags=build_flags,
                 use_littlefs=use_littlefs,
+                upgrade_platform_for_nat=upgrade_nat_platform,
             )
             if new_ini != old_ini:
                 ini_writable, ini_lock_reason = check_file_writable(ini_path)
@@ -730,7 +767,18 @@ class InstallerEngine:
             warnings.append(
                 "OTA Manager selected, but current partition table disables dual-slot OTA. Switch board_build.partitions to default.csv or min_spiffs.csv."
             )
-        if "eufi-ap" in resolved_ids and not diag.capabilities.get("nat_routing_enabled", False):
+        if "eufi-nat-router" in resolved_ids:
+            auto_upg = bool(merged_options.get("eufi-nat-router", {}).get("auto_upgrade_platform", True))
+            if not diag.capabilities.get("nat_routing_enabled", False):
+                if auto_upg:
+                    warnings.append(
+                        "Internet Routing (NAT) ativará automaticamente o SDK Arduino-ESP32 3.x (pioarduino) no platformio.ini (reversível na desinstalação). A primeira compilação baixará o novo pacote PlatformIO."
+                    )
+                else:
+                    warnings.append(
+                        "Internet Routing (NAT) selecionado com auto_upgrade_platform desativado: o SDK atual não inclui lwIP IP_NAPT; ative a atualização automática ou configure pioarduino."
+                    )
+        elif "eufi-ap" in resolved_ids and not diag.capabilities.get("nat_routing_enabled", False):
             warnings.append(
                 "Access Point Manager supports STA, AP, and AP+STA. Sharing internet (NAT routing) between interfaces is NOT enabled automatically by AP+STA."
             )
@@ -866,12 +914,17 @@ class InstallerEngine:
                     "eufi-web-dashboard" in plan.resolved_modules
                     and str(plan.options.get("eufi-web-dashboard", {}).get("storage_mode", "progmem")).lower() == "littlefs"
                 )
+                upgrade_nat_platform = (
+                    "eufi-nat-router" in plan.resolved_modules
+                    and bool(plan.options.get("eufi-nat-router", {}).get("auto_upgrade_platform", True))
+                )
                 new_ini = _patch_platformio_ini(
                     old_ini,
                     env_name=project.selected_env,
                     lib_deps=plan.pio_lib_deps_to_add,
                     build_flags=plan.build_flags_to_add,
                     use_littlefs=use_littlefs,
+                    upgrade_platform_for_nat=upgrade_nat_platform,
                 )
                 if new_ini != old_ini:
                     ini_path.write_text(new_ini, encoding="utf-8")
@@ -1077,8 +1130,12 @@ class InstallerEngine:
                         "eufi-web-dashboard" in resolved_rem
                         and str(merged_opts.get("eufi-web-dashboard", {}).get("storage_mode", "progmem")).lower() == "littlefs"
                     )
+                    upgrade_nat_rem = (
+                        "eufi-nat-router" in resolved_rem
+                        and bool(merged_opts.get("eufi-nat-router", {}).get("auto_upgrade_platform", True))
+                    )
                     old_ini = ini_path.read_text(encoding="utf-8", errors="replace")
-                    new_ini = _patch_platformio_ini(old_ini, env_name, deps, flags, use_lfs)
+                    new_ini = _patch_platformio_ini(old_ini, env_name, deps, flags, use_lfs, upgrade_nat_rem)
                     if new_ini != old_ini:
                         ini_path.write_text(new_ini, encoding="utf-8")
                         report.patched_files.append("platformio.ini")

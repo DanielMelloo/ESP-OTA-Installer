@@ -18,6 +18,7 @@ def test_official_catalog_loads_all_seven_modules() -> None:
         "eufi-security",
         "eufi-wifi",
         "eufi-ap",
+        "eufi-nat-router",
         "eufi-web-dashboard",
         "eufi-ota",
     }

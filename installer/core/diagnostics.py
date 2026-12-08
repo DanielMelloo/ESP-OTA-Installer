@@ -95,7 +95,8 @@ def diagnose_project(project: ProjectInfo) -> DiagnosticReport:
 
     # 2. Platform & board family check
     platform_lower = project.detected_platform.lower()
-    if "espressif32" in platform_lower or project.board_family in SUPPORTED_ESP32_FAMILIES:
+    is_pioarduino = "pioarduino" in platform_lower
+    if "espressif32" in platform_lower or is_pioarduino or project.board_family in SUPPORTED_ESP32_FAMILIES:
         capabilities["supported_platform"] = True
         capabilities["nvs_supported"] = True
         capabilities["littlefs_supported"] = True
@@ -182,13 +183,23 @@ def diagnose_project(project: ProjectInfo) -> DiagnosticReport:
 
     # 5. Connectivity & NAT routing transparency (PRD §7)
     if capabilities["ap_sta_supported"]:
-        has_napt_flag = False
-        if env:
+        has_napt_flag = is_pioarduino
+        if env and not has_napt_flag:
             joined_flags = " ".join(env.build_flags)
             if "IP_NAPT" in joined_flags or "LWIP_IPV4_NAPT" in joined_flags:
                 has_napt_flag = True
         capabilities["nat_routing_enabled"] = has_napt_flag
-        if has_napt_flag:
+        if is_pioarduino:
+            items.append(
+                DiagnosticItem(
+                    code="NET_NAT_PIOARDUINO_OK",
+                    severity="ok",
+                    category="network",
+                    title="Arduino-ESP32 3.x (pioarduino) — Internet Routing (NAT) suportado",
+                    message="O SDK pioarduino inclui lwIP IP_NAPT nativamente para compartilhar internet entre STA e AP.",
+                )
+            )
+        elif has_napt_flag:
             items.append(
                 DiagnosticItem(
                     code="NET_NAT_FLAG_PRESENT",
@@ -204,9 +215,9 @@ def diagnose_project(project: ProjectInfo) -> DiagnosticReport:
                     code="NET_AP_STA_NO_NAT",
                     severity="info",
                     category="network",
-                    title="AP+STA supported (NAT/internet sharing not enabled by default)",
+                    title="AP+STA supported (NAT/internet sharing optional)",
                     message="STA, AP, and AP+STA modes work natively on ESP32, but AP+STA alone does not route internet traffic between interfaces.",
-                    recommendation="Internet sharing/routing requires explicit lwIP IP_NAPT / forwarding support in the SDK.",
+                    recommendation="Para compartilhar internet, selecione o módulo opcional 'Internet Routing (NAT)' no catálogo — o Installer pode atualizar o SDK para Arduino-ESP32 3.x automaticamente.",
                 )
             )
 

@@ -55,7 +55,7 @@ def test_desktop_api_bridge_end_to_end(tmp_path: Path) -> None:
     analysis = api.analyze_project(str(tmp_path))
     assert analysis["ok"] is True
     assert analysis["diagnostics"]["compatible"] is True
-    assert len(analysis["modules"]) == 7
+    assert len(analysis["modules"]) == 8
 
     preview = api.preview_install(str(tmp_path), ["eufi-web-dashboard", "eufi-wifi"])
     assert preview["ok"] is True

@@ -43,7 +43,7 @@ def _infer_board_family(board: str, platform: str) -> str:
     for family, regex in ESP32_FAMILY_PATTERNS:
         if regex.search(text):
             return family
-    if "espressif32" in platform.lower():
+    if "espressif32" in platform.lower() or "pioarduino" in platform.lower():
         return "esp32"
     if "espressif8266" in platform.lower():
         return "esp8266"
@@ -152,6 +152,7 @@ def _infer_installed_from_lib(root: Path) -> list[str]:
         "EufiApManager.h": "eufi-ap",
         "EufiWebDashboard.h": "eufi-web-dashboard",
         "EufiOtaManager.h": "eufi-ota",
+        "EufiNatRouter.h": "eufi-nat-router",
     }
     found = [mid for hdr, mid in header_map.items() if (eufi_lib / hdr).is_file()]
     return sorted(found)
