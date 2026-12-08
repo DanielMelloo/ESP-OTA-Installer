@@ -203,6 +203,13 @@ def _patch_platformio_ini(
             managed_block.append(f"    {flag}")
     if use_littlefs and not has_fs:
         managed_block.append("board_build.filesystem = littlefs")
+    if upgrade_platform_for_nat:
+        has_plat_pkgs = any(
+            re.match(r"^\s*platform_packages\s*=", ln) for ln in section_lines
+        )
+        if not has_plat_pkgs:
+            managed_block.append("platform_packages =")
+            managed_block.append("    platformio/toolchain-xtensa-esp-elf@>=13.2.0")
 
     if managed_block:
         # Remove trailing empty lines inside section before appending managed block

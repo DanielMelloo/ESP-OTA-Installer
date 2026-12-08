@@ -6,7 +6,6 @@
 #if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR >= 3
 #define EUFI_HAS_ARDUINO3_NAPT 1
 #include <esp_netif.h>
-#include <dhcpserver/dhcpserver_options.h>
 #elif defined(IP_NAPT) && IP_NAPT
 #define EUFI_HAS_LWIP_NAPT 1
 #include <lwip/lwip_napt.h>
@@ -65,7 +64,7 @@ void EufiNatRouter::syncDhcpDns() {
         esp_netif_dns_info_t dnsInfo;
         dnsInfo.ip.u_addr.ip4.addr = static_cast<uint32_t>(dns);
         dnsInfo.ip.type = ESP_IPADDR_TYPE_V4;
-        dhcps_offer_t offer = OFFER_DNS;
+        uint8_t offer = 1;  // OFFER_DNS
         esp_netif_dhcps_stop(apNetif);
         esp_netif_dhcps_option(apNetif, ESP_NETIF_OP_SET, ESP_NETIF_DOMAIN_NAME_SERVER, &offer, sizeof(offer));
         esp_netif_set_dns_info(apNetif, ESP_NETIF_DNS_MAIN, &dnsInfo);

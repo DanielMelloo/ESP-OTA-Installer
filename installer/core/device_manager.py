@@ -342,8 +342,6 @@ class StreamingPioRunner:
             cmd.extend(["-t", "upload"])
             if port:
                 cmd.extend(["--upload-port", port])
-            if upload_speed:
-                cmd.extend(["--project-option", f"upload_speed={int(upload_speed)}"])
         elif action == "uploadfs":
             cmd.extend(["-t", "uploadfs"])
             if port:
@@ -370,6 +368,8 @@ class StreamingPioRunner:
         def _worker() -> None:
             try:
                 env = clean_subprocess_env()
+                if action == "upload" and upload_speed:
+                    env["PLATFORMIO_UPLOAD_SPEED"] = str(int(upload_speed))
                 popen_kwargs: dict[str, Any] = {}
                 if os.name == "nt" and hasattr(subprocess, "CREATE_NO_WINDOW"):
                     popen_kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
