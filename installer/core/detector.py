@@ -138,6 +138,25 @@ def _collect_source_files(root: Path, src_dir: str) -> tuple[list[str], str]:
     return source_files, main_path
 
 
+def _infer_installed_from_lib(root: Path) -> list[str]:
+    """Fallback detection of EUFI modules in lib/eufi/ when .eufi/state.json is absent (e.g. git clone)."""
+    eufi_lib = root / "lib" / "eufi"
+    if not eufi_lib.is_dir():
+        return []
+
+    header_map = {
+        "EufiCore.h": "eufi-core",
+        "EufiDeviceSettings.h": "eufi-device-settings",
+        "EufiSecurity.h": "eufi-security",
+        "EufiWifiManager.h": "eufi-wifi",
+        "EufiApManager.h": "eufi-ap",
+        "EufiWebDashboard.h": "eufi-web-dashboard",
+        "EufiOtaManager.h": "eufi-ota",
+    }
+    found = [mid for hdr, mid in header_map.items() if (eufi_lib / hdr).is_file()]
+    return sorted(found)
+
+
 def _load_eufi_state(root: Path) -> ProjectState | None:
     state_file = root / ".eufi" / "state.json"
     if not state_file.is_file():
@@ -158,6 +177,9 @@ def detect_project(project_path: str | Path, selected_env: str | None = None) ->
     ini_path = root / "platformio.ini"
     ino_files = sorted(root.glob("*.ino"))
     state = _load_eufi_state(root)
+    installed_modules = sorted(
+        set(state.modules.keys() if state else []) | set(_infer_installed_from_lib(root))
+    )
 
     if ini_path.is_file():
         environments, src_dir, lib_dir, data_dir = _parse_platformio_ini(ini_path)
@@ -196,8 +218,8 @@ def detect_project(project_path: str | Path, selected_env: str | None = None) ->
             data_dir=data_dir,
             has_main_source=bool(main_path),
             main_source_path=main_path,
-            has_existing_eufi=state is not None and bool(state.modules),
-            installed_modules=sorted(state.modules.keys()) if state else [],
+            has_existing_eufi=bool(installed_modules),
+            installed_modules=installed_modules,
             source_files=source_files,
         )
 
@@ -219,8 +241,8 @@ def detect_project(project_path: str | Path, selected_env: str | None = None) ->
             data_dir="data",
             has_main_source=True,
             main_source_path=ino_files[0].name,
-            has_existing_eufi=state is not None and bool(state.modules),
-            installed_modules=sorted(state.modules.keys()) if state else [],
+            has_existing_eufi=bool(installed_modules),
+            installed_modules=installed_modules,
             source_files=source_files,
         )
 

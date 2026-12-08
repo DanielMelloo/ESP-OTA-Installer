@@ -130,10 +130,12 @@
           <div class="card-head">
             <div>
               <h2>Catálogo de Módulos de Firmware</h2>
-              <p class="muted">Selecione os módulos desejados. Dependências obrigatórias (como <code>eufi-core</code> e <code>eufi-security</code>) são resolvidas automaticamente.</p>
+              <p class="muted" id="modulesSubtitle">Selecione os módulos desejados. Em projetos que já possuem EUFI, basta marcar os novos pacotes que deseja adicionar.</p>
+              <div id="modulesSummaryPills" class="stats-row" style="margin-top:8px; margin-bottom:0"></div>
             </div>
             <div class="row">
-              <button class="btn btn-secondary" id="btnSelectRecommended">Selecionar Suite Completa</button>
+              <button class="btn btn-ghost" id="btnSelectMinimal">Apenas Core</button>
+              <button class="btn btn-secondary" id="btnSelectRecommended">Selecionar Todos</button>
               <button class="btn btn-primary" id="btnGeneratePreview">Gerar Prévia de Alterações →</button>
             </div>
           </div>

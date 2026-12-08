@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from installer.core.file_lock import check_file_writable
 from installer.core.platformio_runner import find_pio_executable
 from installer.models.project import DiagnosticItem, DiagnosticReport, EnvironmentInfo, ProjectInfo
 
@@ -242,6 +243,41 @@ def diagnose_project(project: ProjectInfo) -> DiagnosticReport:
                 title="Existing HTTP server detected in user code",
                 message=f"Found WebServer/AsyncWebServer references in: {', '.join(existing_webserver_hits)}.",
                 recommendation="Configure EUFI HTTP port (e.g., 8080) or delegate routes to EUFI to avoid port 80 collisions.",
+            )
+        )
+
+    # 7b. Pre-flight check: verify platformio.ini and main source are not locked/read-only
+    locked_files: list[str] = []
+    for rel_check in [project.config_file, project.main_source_path]:
+        if not rel_check:
+            continue
+        target_file = root / rel_check
+        if target_file.is_file():
+            ok_w, reason_w = check_file_writable(target_file)
+            if not ok_w:
+                locked_files.append(f"{rel_check} ({reason_w})")
+    if locked_files:
+        items.append(
+            DiagnosticItem(
+                code="FILE_LOCKED_OR_READONLY",
+                severity="warning",
+                category="conflict",
+                title="Arquivo aberto ou bloqueado para escrita",
+                message="; ".join(locked_files),
+                recommendation="Feche o arquivo no editor/programa que está mantendo lock exclusivo antes de iniciar a instalação.",
+            )
+        )
+
+    # 7c. Inform user when existing EUFI modules are already installed (incremental mode)
+    if project.installed_modules:
+        items.append(
+            DiagnosticItem(
+                code="EUFI_INCREMENTAL_READY",
+                severity="info",
+                category="structure",
+                title=f"Projeto já possui {len(project.installed_modules)} módulo(s) EUFI instalado(s)",
+                message=f"Módulos detectados: {', '.join(project.installed_modules)}.",
+                recommendation="Você pode selecionar novos módulos para adicionar de forma incremental sem perder os já instalados.",
             )
         )
 

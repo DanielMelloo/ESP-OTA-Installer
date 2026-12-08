@@ -132,6 +132,14 @@
     state.analysis = res;
     state.selectedEnv = res.project.selected_env || "";
 
+    // If project already has EUFI modules, pre-select installed modules so user clearly sees what is new to add
+    const installedIds = res.modules.filter((m) => m.installed).map((m) => m.id);
+    if (installedIds.length > 0) {
+      state.selectedModules = new Set(installedIds);
+    } else {
+      state.selectedModules = new Set(res.modules.map((m) => m.id));
+    }
+
     for (const m of res.modules) {
       state.moduleOptions[m.id] = state.moduleOptions[m.id] || {};
       for (const opt of m.options || []) {
@@ -197,10 +205,28 @@
   function renderModules() {
     const a = state.analysis;
     if (!a) return;
+    const installedSet = new Set(a.modules.filter((m) => m.installed).map((m) => m.id));
+    const newlySelected = Array.from(state.selectedModules).filter((id) => !installedSet.has(id));
+
+    $("modulesSummaryPills").innerHTML = `
+      <span class="badge ok">Já instalados: ${installedSet.size}</span>
+      <span class="badge info">Novos a adicionar: ${newlySelected.length}</span>
+      <span class="badge">Disponíveis no catálogo: ${a.modules.length}</span>
+    `;
+    if (installedSet.size > 0) {
+      $("btnGeneratePreview").textContent =
+        newlySelected.length > 0
+          ? `Gerar Prévia (+${newlySelected.length} novo${newlySelected.length > 1 ? "s" : ""}) →`
+          : "Revalidar / Atualizar Opções →";
+    } else {
+      $("btnGeneratePreview").textContent = "Gerar Prévia de Alterações →";
+    }
+
     const grid = $("modulesGrid");
     grid.innerHTML = a.modules
       .map((m) => {
-        const checked = state.selectedModules.has(m.id);
+        const checked = state.selectedModules.has(m.id) || m.installed;
+        const lockedCheck = m.required || m.installed;
         const optsHtml = (m.options || [])
           .map((o) => {
             const cur = state.moduleOptions[m.id]?.[o.key] ?? o.default;
@@ -227,15 +253,15 @@
         <div class="mod-card ${checked ? "selected" : ""}">
           <div class="mod-top">
             <div>
-              <label class="checkbox-label">
-                <input type="checkbox" data-mod-check="${esc(m.id)}" ${checked ? "checked" : ""} ${m.required ? "disabled" : ""} />
+              <label class="checkbox-label" title="${m.installed ? "Módulo já instalado — use Desinstalar para remover" : ""}">
+                <input type="checkbox" data-mod-check="${esc(m.id)}" ${checked ? "checked" : ""} ${lockedCheck ? "disabled" : ""} />
                 <span class="mod-title">${esc(m.name)}</span>
               </label>
               <div class="muted" style="margin-top:3px"><code>${esc(m.id)}</code> · v${esc(m.version)}</div>
             </div>
             <div class="row">
               <span class="badge ${m.trust_level === "official" ? "info" : "warn"}">${esc(m.trust_level)}</span>
-              ${m.installed ? `<span class="badge ok">Instalado</span>` : ""}
+              ${m.installed ? `<span class="badge ok">Já instalado</span>` : (checked ? `<span class="badge info">Adicionar</span>` : "")}
             </div>
           </div>
           <p class="muted">${esc(m.description)}</p>
@@ -725,6 +751,12 @@
   $("btnAnalyze").onclick = () => analyzeProject();
   $("btnGoModules").onclick = () => switchTab("modules");
   $("btnGoFlashFromReport").onclick = () => switchTab("device");
+  $("btnSelectMinimal").onclick = () => {
+    if (!state.analysis) return;
+    const installedIds = state.analysis.modules.filter((m) => m.installed).map((m) => m.id);
+    state.selectedModules = new Set(["eufi-core", ...installedIds]);
+    renderModules();
+  };
   $("btnSelectRecommended").onclick = () => {
     if (!state.analysis) return;
     state.selectedModules = new Set(state.analysis.modules.map((m) => m.id));

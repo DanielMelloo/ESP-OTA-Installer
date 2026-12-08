@@ -14,6 +14,7 @@ from installer.core.backup import create_backup, restore_backup
 from installer.core.catalog import ModuleCatalog
 from installer.core.detector import detect_project
 from installer.core.diagnostics import diagnose_project
+from installer.core.file_lock import check_file_writable
 from installer.core.platformio_runner import run_build_test
 from installer.core.security_audit import redact_data, redact_text, sha256_bytes, sha256_file
 from installer.core.source_patcher import inject_eufi_into_source, strip_eufi_from_source
@@ -193,6 +194,7 @@ def _patch_platformio_ini(
 def _merge_options(
     manifests: list[ModuleManifest],
     user_options: dict[str, dict[str, Any]] | None,
+    saved_state: ProjectState | None = None,
 ) -> dict[str, dict[str, Any]]:
     merged: dict[str, dict[str, Any]] = {}
     user_options = user_options or {}
@@ -200,6 +202,9 @@ def _merge_options(
         opts: dict[str, Any] = {}
         for spec in m.options:
             opts[spec.key] = spec.default
+        if saved_state and m.id in saved_state.modules:
+            for k, v in saved_state.modules[m.id].options.items():
+                opts[k] = v
         if m.id in user_options:
             for k, v in user_options[m.id].items():
                 opts[k] = v
@@ -421,11 +426,16 @@ class InstallerEngine:
         if not selected_modules:
             raise ValueError("Select at least one module to install.")
 
-        # Union already-installed modules with newly selected modules so facade stays complete
-        combined_requested = list(dict.fromkeys([*state.modules.keys(), *selected_modules]))
+        # Union already-installed modules (from state.json OR detected in lib/eufi/) with newly selected modules
+        existing_installed = [
+            mid for mid in project.installed_modules if self.catalog.has(mid)
+        ]
+        combined_requested = list(
+            dict.fromkeys([*existing_installed, *state.modules.keys(), *selected_modules])
+        )
         resolved_ids, auto_added = self.catalog.resolve_dependencies(combined_requested)
         manifests = [self.catalog.get(mid) for mid in resolved_ids]
-        merged_options = _merge_options(manifests, options)
+        merged_options = _merge_options(manifests, options, saved_state=state)
 
         actions: list[PlannedFileAction] = []
         conflicts: list[ConflictItem] = []
@@ -487,7 +497,47 @@ class InstallerEngine:
                 )
                 return
 
+            # Pre-flight writability / open-file lock check (never bypassable by overwrite_conflicts)
+            writable, lock_reason = check_file_writable(target_path)
+            if not writable:
+                conflicts.append(
+                    ConflictItem(
+                        path=rel_target,
+                        module_id=module_id,
+                        reason=lock_reason,
+                        resolution_hint="Feche o arquivo no editor/IDE (ou remova somente-leitura) e clique em Recalcular Prévia.",
+                    )
+                )
+                actions.append(
+                    PlannedFileAction(
+                        path=rel_target,
+                        action="conflict",
+                        module_id=module_id,
+                        reason=f"Arquivo bloqueado/aberto: {lock_reason}",
+                    )
+                )
+                return
+
             prev_tracked_hash = tracked.get(rel_target)
+            # If state.json was absent (e.g. git clone) but generated EUFI file is being regenerated
+            # during an incremental module addition, allow updating EUFI's own generated facade/config safely.
+            is_generated_eufi = rel_target in {
+                "lib/eufi/library.json",
+                "lib/eufi/EufiConfig.h",
+                "lib/eufi/EufiFramework.h",
+                "lib/eufi/EufiFramework.cpp",
+                "lib/eufi/EufiWebAssets.h",
+            }
+            if prev_tracked_hash is None and is_generated_eufi and project.has_existing_eufi and not state.modules:
+                actions.append(
+                    PlannedFileAction(
+                        path=rel_target,
+                        action="update",
+                        module_id=module_id,
+                        reason="Regenerate EUFI facade/config for incremental module addition.",
+                    )
+                )
+                return
             if prev_tracked_hash is None:
                 if overwrite_conflicts:
                     actions.append(
@@ -590,15 +640,34 @@ class InstallerEngine:
                 use_littlefs=use_littlefs,
             )
             if new_ini != old_ini:
-                actions.append(
-                    PlannedFileAction(
-                        path="platformio.ini",
-                        action="patch",
-                        module_id="eufi-core",
-                        reason=f"Add EUFI managed dependencies/flags to [env:{project.selected_env}]",
-                        diff_preview=_make_diff_preview(old_ini, new_ini, "platformio.ini"),
+                ini_writable, ini_lock_reason = check_file_writable(ini_path)
+                if not ini_writable:
+                    conflicts.append(
+                        ConflictItem(
+                            path="platformio.ini",
+                            module_id="eufi-core",
+                            reason=ini_lock_reason,
+                            resolution_hint="Feche platformio.ini em outros editores e recalcule a prévia.",
+                        )
                     )
-                )
+                    actions.append(
+                        PlannedFileAction(
+                            path="platformio.ini",
+                            action="conflict",
+                            module_id="eufi-core",
+                            reason=f"Arquivo bloqueado/aberto: {ini_lock_reason}",
+                        )
+                    )
+                else:
+                    actions.append(
+                        PlannedFileAction(
+                            path="platformio.ini",
+                            action="patch",
+                            module_id="eufi-core",
+                            reason=f"Add EUFI managed dependencies/flags to [env:{project.selected_env}]",
+                            diff_preview=_make_diff_preview(old_ini, new_ini, "platformio.ini"),
+                        )
+                    )
             else:
                 actions.append(
                     PlannedFileAction(
@@ -617,15 +686,34 @@ class InstallerEngine:
                 new_main, src_warnings = inject_eufi_into_source(old_main)
                 warnings.extend(src_warnings)
                 if new_main != old_main:
-                    actions.append(
-                        PlannedFileAction(
-                            path=project.main_source_path,
-                            action="patch",
-                            module_id="eufi-core",
-                            reason="Auto-insert #include <EufiFramework.h>, eufi.begin(), and eufi.loop() without overwriting user code",
-                            diff_preview=_make_diff_preview(old_main, new_main, project.main_source_path),
+                    main_writable, main_lock_reason = check_file_writable(main_path)
+                    if not main_writable:
+                        conflicts.append(
+                            ConflictItem(
+                                path=project.main_source_path,
+                                module_id="eufi-core",
+                                reason=main_lock_reason,
+                                resolution_hint=f"Feche '{project.main_source_path}' no editor/IDE (ou remova somente-leitura) e tente novamente.",
+                            )
                         )
-                    )
+                        actions.append(
+                            PlannedFileAction(
+                                path=project.main_source_path,
+                                action="conflict",
+                                module_id="eufi-core",
+                                reason=f"Arquivo bloqueado/aberto: {main_lock_reason}",
+                            )
+                        )
+                    else:
+                        actions.append(
+                            PlannedFileAction(
+                                path=project.main_source_path,
+                                action="patch",
+                                module_id="eufi-core",
+                                reason="Auto-insert #include <EufiFramework.h>, eufi.begin(), and eufi.loop() without overwriting user code",
+                                diff_preview=_make_diff_preview(old_main, new_main, project.main_source_path),
+                            )
+                        )
                 else:
                     actions.append(
                         PlannedFileAction(
@@ -870,6 +958,18 @@ class InstallerEngine:
                 report.errors.append(
                     f"Cannot uninstall {', '.join(needed)} while '{dependent}' is still installed."
                 )
+            report.finished_at = _utc_now()
+            return report
+
+        # Pre-flight lock check before uninstalling
+        lock_errors: list[str] = []
+        for check_rel in [project.config_file, project.main_source_path]:
+            if check_rel and (root / check_rel).is_file():
+                ok_w, reason_w = check_file_writable(root / check_rel)
+                if not ok_w:
+                    lock_errors.append(f"Arquivo bloqueado/aberto '{check_rel}': {reason_w}")
+        if lock_errors:
+            report.errors.extend(lock_errors)
             report.finished_at = _utc_now()
             return report
 

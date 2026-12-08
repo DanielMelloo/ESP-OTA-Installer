@@ -84,15 +84,18 @@ class DesktopApi:
             state = load_project_state(project.root_path)
             backups = list_backups(project.root_path)
 
+            installed_set = set(project.installed_modules) | set(state.modules.keys())
             modules_out: list[dict[str, Any]] = []
             for m in self.catalog.list_modules():
                 ok, reasons = self.catalog.is_compatible(m, project)
                 entry = m.to_dict()
                 entry["compatible"] = ok
                 entry["compatibility_reasons"] = reasons
-                entry["installed"] = m.id in state.modules
+                entry["installed"] = m.id in installed_set
                 entry["installed_version"] = (
-                    state.modules[m.id].version if m.id in state.modules else ""
+                    state.modules[m.id].version
+                    if m.id in state.modules
+                    else ("detectado em lib/eufi" if m.id in installed_set else "")
                 )
                 entry["saved_options"] = (
                     state.modules[m.id].options if m.id in state.modules else {}

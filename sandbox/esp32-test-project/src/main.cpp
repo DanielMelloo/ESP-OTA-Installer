@@ -11,6 +11,7 @@ static bool ledState = false;
 
 void setup() {
     Serial.begin(115200);
+    eufi.begin(); // [eufi-managed]
     pinMode(APP_LED_PIN, OUTPUT);
     digitalWrite(APP_LED_PIN, LOW);
 
@@ -19,6 +20,7 @@ void setup() {
 }
 
 void loop() {
+    eufi.loop(); // [eufi-managed]
     unsigned long now = millis();
     if (now - lastHeartbeatMs >= APP_HEARTBEAT_MS) {
         lastHeartbeatMs = now;

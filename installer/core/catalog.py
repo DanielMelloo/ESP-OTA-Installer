@@ -206,13 +206,13 @@ class ModuleCatalog:
                 raise ValueError(f"Circular module dependency detected involving '{mid}'")
             manifest = self.get(mid)
             visiting.add(mid)
-            for dep in manifest.dependencies.modules:
+            for dep in sorted(manifest.dependencies.modules):
                 visit(dep)
             visiting.remove(mid)
             visited.add(mid)
             ordered.append(mid)
 
-        for mid in selected_ids:
+        for mid in sorted(selected_set):
             visit(mid)
 
         auto_added = [mid for mid in ordered if mid not in selected_set]
