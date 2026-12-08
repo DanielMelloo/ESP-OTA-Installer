@@ -67,6 +67,8 @@ class BackupRecord:
     archive_path: str
     file_count: int
     size_bytes: int
+    archive_sha256: str = ""
+    file_hashes: dict[str, str] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

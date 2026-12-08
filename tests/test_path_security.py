@@ -248,9 +248,13 @@ def test_backup_restore_rejects_zip_traversal_and_absolute_paths_without_wiping_
     proj = _make_pio_project(tmp_path / "proj_zip")
     bk = create_backup(proj, reason="baseline")
 
-    # Replace archive with a malicious Zip Slip archive
+    # Replace archive with a malicious Zip Slip archive and clear archive_sha256 to exercise path validation
     with zipfile.ZipFile(bk.archive_path, "w") as zf:
         zf.writestr("../escaped.txt", "pwned")
+    meta = proj / ".eufi" / "backups" / f"{bk.backup_id}.json"
+    mdata = json.loads(meta.read_text(encoding="utf-8"))
+    mdata["archive_sha256"] = ""
+    meta.write_text(json.dumps(mdata, indent=2), encoding="utf-8")
 
     with pytest.raises(PathValidationError):
         restore_backup(proj, bk.backup_id)
