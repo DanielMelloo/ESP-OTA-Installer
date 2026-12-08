@@ -28,3 +28,9 @@ include = ["installer*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+markers = [
+    "unit: pure Python tests with no network, PlatformIO CLI, or hardware dependency",
+    "integration: multi-module filesystem/CLI/GUI bridge tests without external toolchain",
+    "pio: tests requiring local PlatformIO CLI and toolchains",
+    "hardware: tests requiring a physical ESP board connected over USB/Serial",
+]
