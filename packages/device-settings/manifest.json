@@ -1,0 +1,41 @@
+{
+  "id": "eufi-device-settings",
+  "name": "Device Settings",
+  "version": "1.0.0",
+  "description": "Persistent global device parameters (name, hostname, timezone) and extensible module settings registry.",
+  "category": "system",
+  "trust_level": "official",
+  "author": "EUFI Project",
+  "required": false,
+  "compatibility": {
+    "platforms": ["espressif32"],
+    "frameworks": ["arduino"],
+    "boards": ["esp32*"],
+    "min_flash_mb": 4
+  },
+  "dependencies": {
+    "modules": ["eufi-core"],
+    "pio_lib_deps": [],
+    "build_flags": []
+  },
+  "files": [
+    {"source": "src/EufiDeviceSettings.h", "target": "lib/eufi/EufiDeviceSettings.h", "kind": "code"},
+    {"source": "src/EufiDeviceSettings.cpp", "target": "lib/eufi/EufiDeviceSettings.cpp", "kind": "code"}
+  ],
+  "web": {
+    "has_ui": true,
+    "section_id": "settings",
+    "section_title": "Settings",
+    "api_endpoints": [
+      "GET /api/settings",
+      "POST /api/settings"
+    ]
+  },
+  "options": [],
+  "cpp": {
+    "header": "EufiDeviceSettings.h",
+    "class": "EufiDeviceSettings",
+    "instance": "settings",
+    "define": "EUFI_MODULE_DEVICE_SETTINGS"
+  }
+}

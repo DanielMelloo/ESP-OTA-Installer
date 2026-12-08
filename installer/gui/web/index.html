@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ESP Universal Framework Installer</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="app-header">
+    <div class="brand">
+      <div class="logo">EUFI</div>
+      <div>
+        <div class="brand-title">ESP Universal Framework Installer</div>
+        <div class="brand-sub" id="versionLabel">v1.0.0 · ESP32 Arduino / PlatformIO</div>
+      </div>
+    </div>
+    <div class="project-bar">
+      <input type="text" id="projectPathInput" placeholder="Selecione a pasta de um projeto PlatformIO ESP32..." />
+      <button class="btn btn-secondary" id="btnBrowse">Escolher Pasta</button>
+      <button class="btn btn-ghost" id="btnLoadSample" title="Carregar projeto de exemplo incluído">Exemplo</button>
+      <button class="btn btn-primary" id="btnAnalyze">Analisar</button>
+    </div>
+  </header>
+
+  <div class="workspace">
+    <aside class="stepper">
+      <button class="step-btn active" data-tab="overview">
+        <span class="step-num">1</span>
+        <div>
+          <div class="step-name">Projeto & Diagnóstico</div>
+          <div class="step-desc">Placa, framework e compatibilidade</div>
+        </div>
+      </button>
+      <button class="step-btn" data-tab="modules">
+        <span class="step-num">2</span>
+        <div>
+          <div class="step-name">Catálogo de Módulos</div>
+          <div class="step-desc">Seleção, opções e dependências</div>
+        </div>
+      </button>
+      <button class="step-btn" data-tab="preview">
+        <span class="step-num">3</span>
+        <div>
+          <div class="step-name">Prévia & Instalação</div>
+          <div class="step-desc">Arquivos, conflitos e backup</div>
+        </div>
+      </button>
+      <button class="step-btn" data-tab="backups">
+        <span class="step-num">4</span>
+        <div>
+          <div class="step-name">Relatório & Backups</div>
+          <div class="step-desc">Logs, snippet e restauração</div>
+        </div>
+      </button>
+
+      <div class="sidebar-footer">
+        <div class="policy-box">
+          <strong>Princípio Central</strong>
+          <p>Backup obrigatório antes de qualquer alteração. Zero sobrescrita silenciosa de arquivos do usuário e zero senha padrão universal.</p>
+        </div>
+      </div>
+    </aside>
+
+    <main class="main-panel">
+      <div id="toastArea"></div>
+
+      <!-- TAB 1: OVERVIEW & DIAGNOSTICS -->
+      <section id="tab-overview" class="tab-view active">
+        <div id="emptyState" class="card empty-card">
+          <h2>Selecione um projeto ESP32 para começar</h2>
+          <p class="muted">O Installer detecta automaticamente <code>platformio.ini</code>, placa, framework, partições OTA, conflitos potenciais e módulos já instalados.</p>
+          <div class="row">
+            <button class="btn btn-primary" id="btnEmptyBrowse">Selecionar Pasta do Projeto</button>
+            <button class="btn btn-secondary" id="btnEmptySample">Abrir Projeto de Exemplo ESP32</button>
+          </div>
+        </div>
+
+        <div id="projectOverviewContent" style="display:none">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2 id="projName">—</h2>
+                <div class="muted" id="projPathDisplay">—</div>
+              </div>
+              <div class="row">
+                <label class="inline-label">
+                  <span>Ambiente:</span>
+                  <select id="envSelect"></select>
+                </label>
+                <span class="badge" id="compatBadge">—</span>
+              </div>
+            </div>
+            <div class="meta-grid">
+              <div class="meta-item"><span>Tipo</span><strong id="metaType">—</strong></div>
+              <div class="meta-item"><span>Plataforma</span><strong id="metaPlatform">—</strong></div>
+              <div class="meta-item"><span>Placa / Família</span><strong id="metaBoard">—</strong></div>
+              <div class="meta-item"><span>Framework</span><strong id="metaFramework">—</strong></div>
+              <div class="meta-item"><span>Módulos EUFI</span><strong id="metaInstalled">0</strong></div>
+              <div class="meta-item"><span>PlatformIO CLI</span><strong id="metaPioCli">—</strong></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h3>Diagnóstico de Compatibilidade & Segurança</h3>
+              <button class="btn btn-primary" id="btnGoModules">Escolher Módulos →</button>
+            </div>
+            <div id="diagnosticsList" class="diag-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: MODULE CATALOG -->
+      <section id="tab-modules" class="tab-view">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>Catálogo de Módulos de Firmware</h2>
+              <p class="muted">Selecione os módulos desejados. Dependências obrigatórias (como <code>eufi-core</code> e <code>eufi-security</code>) são resolvidas automaticamente.</p>
+            </div>
+            <div class="row">
+              <button class="btn btn-secondary" id="btnSelectRecommended">Selecionar Suite Completa</button>
+              <button class="btn btn-primary" id="btnGeneratePreview">Gerar Prévia de Alterações →</button>
+            </div>
+          </div>
+          <div id="modulesGrid" class="modules-grid"></div>
+        </div>
+      </section>
+
+      <!-- TAB 3: PREVIEW & INSTALL -->
+      <section id="tab-preview" class="tab-view">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>Prévia das Alterações (Dry-Run)</h2>
+              <p class="muted" id="previewSubtitle">Revise cada arquivo que será criado, atualizado ou ajustado antes de confirmar.</p>
+            </div>
+            <button class="btn btn-secondary" id="btnRefreshPreview">Recalcular Prévia</button>
+          </div>
+
+          <div id="previewStats" class="stats-row"></div>
+          <div id="previewWarnings"></div>
+          <div id="previewConflicts"></div>
+          <div id="previewActionsList" class="actions-list"></div>
+
+          <div class="install-bar">
+            <div class="row">
+              <label class="checkbox-label">
+                <input type="checkbox" id="chkCompileTest" />
+                <span>Executar compilação de teste (<code>pio run</code>) após instalar</span>
+              </label>
+              <label class="checkbox-label">
+                <input type="checkbox" id="chkOverwriteConflicts" />
+                <span>Autorizar sobrescrita de conflitos revisados</span>
+              </label>
+            </div>
+            <button class="btn btn-primary btn-lg" id="btnConfirmInstall">Criar Backup & Instalar Módulos</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: REPORT & BACKUPS -->
+      <section id="tab-backups" class="tab-view">
+        <div class="card" id="lastReportCard" style="display:none">
+          <div class="card-head">
+            <h2>Relatório da Última Operação</h2>
+            <span class="badge" id="reportStatusBadge">—</span>
+          </div>
+          <div id="reportDetails"></div>
+          <div id="snippetWrap" style="margin-top:14px">
+            <h3>Integração no seu <code>src/main.cpp</code></h3>
+            <p class="muted">O Installer nunca sobrescreve seu <code>src/main.cpp</code>. Inclua o framework e chame <code>begin()</code> / <code>loop()</code>:</p>
+            <pre class="code-block" id="integrationSnippet"></pre>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>Backups do Projeto (<code>.eufi/backups</code>)</h2>
+              <p class="muted">Snapshots automáticos criados antes de cada instalação ou desinstalação.</p>
+            </div>
+            <button class="btn btn-secondary" id="btnRefreshBackups">Atualizar</button>
+          </div>
+          <div id="backupsList" class="backups-list"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

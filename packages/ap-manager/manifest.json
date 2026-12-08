@@ -1,0 +1,61 @@
+{
+  "id": "eufi-ap",
+  "name": "Access Point Manager",
+  "version": "1.0.0",
+  "description": "Access Point SSID/password/channel control, STA / AP / AP+STA modes, and explicit NAT routing capability reporting.",
+  "category": "network",
+  "trust_level": "official",
+  "author": "EUFI Project",
+  "required": false,
+  "compatibility": {
+    "platforms": ["espressif32"],
+    "frameworks": ["arduino"],
+    "boards": ["esp32*"],
+    "min_flash_mb": 4,
+    "notes": "AP+STA is supported natively; sharing internet (NAT/forwarding) is optional and requires lwIP NAPT support."
+  },
+  "dependencies": {
+    "modules": ["eufi-core"],
+    "pio_lib_deps": [],
+    "build_flags": []
+  },
+  "files": [
+    {"source": "src/EufiApManager.h", "target": "lib/eufi/EufiApManager.h", "kind": "code"},
+    {"source": "src/EufiApManager.cpp", "target": "lib/eufi/EufiApManager.cpp", "kind": "code"}
+  ],
+  "web": {
+    "has_ui": true,
+    "section_id": "ap",
+    "section_title": "Access Point",
+    "api_endpoints": [
+      "GET /api/ap/status",
+      "POST /api/ap/config"
+    ]
+  },
+  "options": [
+    {
+      "key": "default_channel",
+      "label": "Default AP Wi-Fi Channel",
+      "type": "int",
+      "default": 1,
+      "min": 1,
+      "max": 13,
+      "description": "2.4 GHz radio channel used when the Access Point starts."
+    },
+    {
+      "key": "max_connections",
+      "label": "Max AP Clients",
+      "type": "int",
+      "default": 4,
+      "min": 1,
+      "max": 8,
+      "description": "Maximum simultaneous Wi-Fi clients connected to the ESP32 AP."
+    }
+  ],
+  "cpp": {
+    "header": "EufiApManager.h",
+    "class": "EufiApManager",
+    "instance": "ap",
+    "define": "EUFI_MODULE_AP"
+  }
+}

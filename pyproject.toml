@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "esp-universal-framework-installer"
+version = "1.0.0"
+description = "Desktop & CLI installer for modular ESP32 firmware frameworks (Arduino/PlatformIO)"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "pywebview>=5.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+]
+
+[project.scripts]
+eufi = "installer.cli:main"
+eufi-gui = "installer.gui.app:main"
+
+[tool.setuptools.packages.find]
+include = ["installer*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

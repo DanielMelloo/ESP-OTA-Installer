@@ -1,0 +1,42 @@
+{
+  "id": "eufi-ota",
+  "name": "OTA Manager",
+  "version": "1.0.0",
+  "description": "Authenticated HTTP OTA firmware updates with ESP32 header validation, partition checks, optional SHA-256 verification, and rollback safety.",
+  "category": "updates",
+  "trust_level": "official",
+  "author": "EUFI Project",
+  "required": false,
+  "compatibility": {
+    "platforms": ["espressif32"],
+    "frameworks": ["arduino"],
+    "boards": ["esp32*"],
+    "min_flash_mb": 4,
+    "notes": "Requires dual OTA partition table (e.g., default.csv or min_spiffs.csv)."
+  },
+  "dependencies": {
+    "modules": ["eufi-core", "eufi-security"],
+    "pio_lib_deps": [],
+    "build_flags": []
+  },
+  "files": [
+    {"source": "src/EufiOtaManager.h", "target": "lib/eufi/EufiOtaManager.h", "kind": "code"},
+    {"source": "src/EufiOtaManager.cpp", "target": "lib/eufi/EufiOtaManager.cpp", "kind": "code"}
+  ],
+  "web": {
+    "has_ui": true,
+    "section_id": "ota",
+    "section_title": "OTA Updates",
+    "api_endpoints": [
+      "GET /api/ota/status",
+      "POST /api/ota/upload"
+    ]
+  },
+  "options": [],
+  "cpp": {
+    "header": "EufiOtaManager.h",
+    "class": "EufiOtaManager",
+    "instance": "ota",
+    "define": "EUFI_MODULE_OTA"
+  }
+}

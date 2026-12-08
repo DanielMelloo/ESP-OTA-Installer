@@ -1,0 +1,43 @@
+{
+  "id": "eufi-wifi",
+  "name": "Wi-Fi Manager",
+  "version": "1.0.0",
+  "description": "Station Wi-Fi scanner (SSID/RSSI/security), connect/disconnect control, auto-reconnect, and NVS persistence.",
+  "category": "network",
+  "trust_level": "official",
+  "author": "EUFI Project",
+  "required": false,
+  "compatibility": {
+    "platforms": ["espressif32"],
+    "frameworks": ["arduino"],
+    "boards": ["esp32*"],
+    "min_flash_mb": 4
+  },
+  "dependencies": {
+    "modules": ["eufi-core"],
+    "pio_lib_deps": [],
+    "build_flags": []
+  },
+  "files": [
+    {"source": "src/EufiWifiManager.h", "target": "lib/eufi/EufiWifiManager.h", "kind": "code"},
+    {"source": "src/EufiWifiManager.cpp", "target": "lib/eufi/EufiWifiManager.cpp", "kind": "code"}
+  ],
+  "web": {
+    "has_ui": true,
+    "section_id": "wifi",
+    "section_title": "Wi-Fi",
+    "api_endpoints": [
+      "GET /api/wifi/status",
+      "GET /api/wifi/scan",
+      "POST /api/wifi/connect",
+      "POST /api/wifi/disconnect"
+    ]
+  },
+  "options": [],
+  "cpp": {
+    "header": "EufiWifiManager.h",
+    "class": "EufiWifiManager",
+    "instance": "wifi",
+    "define": "EUFI_MODULE_WIFI"
+  }
+}

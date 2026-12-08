@@ -1,0 +1,290 @@
+"""Compatibility, OTA, networking/NAT, and project health diagnostics."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from installer.core.platformio_runner import find_pio_executable
+from installer.models.project import DiagnosticItem, DiagnosticReport, EnvironmentInfo, ProjectInfo
+
+SUPPORTED_ESP32_FAMILIES = {"esp32", "esp32s2", "esp32s3", "esp32c3", "esp32c6"}
+OTA_COMPATIBLE_PARTITIONS = {
+    "default.csv",
+    "min_spiffs.csv",
+    "minimal.csv",
+    "default_8mb.csv",
+    "default_16mb.csv",
+    "rainmaker.csv",
+}
+NON_OTA_PARTITIONS = {"huge_app.csv", "no_ota.csv", "noota_3g.csv", "noota_ffat.csv"}
+
+
+def _get_selected_env(project: ProjectInfo) -> EnvironmentInfo | None:
+    for env in project.environments:
+        if env.name == project.selected_env:
+            return env
+    return project.environments[0] if project.environments else None
+
+
+def diagnose_project(project: ProjectInfo) -> DiagnosticReport:
+    """Run compatibility, toolchain, OTA, network/NAT, and structure diagnostics."""
+    items: list[DiagnosticItem] = []
+    compatible = True
+    capabilities: dict[str, object] = {
+        "supported_platform": False,
+        "supported_framework": False,
+        "ota_supported": False,
+        "nvs_supported": False,
+        "littlefs_supported": False,
+        "ap_sta_supported": False,
+        "nat_routing_enabled": False,
+        "pio_cli_available": False,
+        "pio_cli_path": "",
+    }
+
+    # 1. Project type detection
+    if project.project_type == "platformio":
+        items.append(
+            DiagnosticItem(
+                code="PROJ_PIO_OK",
+                severity="ok",
+                category="structure",
+                title="PlatformIO project detected",
+                message=f"Found platformio.ini with {len(project.environments)} environment(s). Active: '{project.selected_env or 'none'}'.",
+            )
+        )
+    elif project.project_type == "arduino":
+        compatible = False
+        items.append(
+            DiagnosticItem(
+                code="PROJ_ARDUINO_LIMITED",
+                severity="warning",
+                category="structure",
+                title="Arduino IDE sketch detected (.ino)",
+                message="Initial automated installation targets PlatformIO ESP32 projects (platformio.ini).",
+                recommendation="Convert to PlatformIO or add a platformio.ini file for automated dependency management and test builds.",
+            )
+        )
+    else:
+        compatible = False
+        items.append(
+            DiagnosticItem(
+                code="PROJ_UNKNOWN",
+                severity="error",
+                category="structure",
+                title="Unrecognized embedded project",
+                message="No platformio.ini or Arduino .ino file found in the selected folder.",
+                recommendation="Select the root directory of an existing PlatformIO ESP32 project.",
+            )
+        )
+
+    env = _get_selected_env(project)
+    if project.project_type == "platformio" and env is None:
+        compatible = False
+        items.append(
+            DiagnosticItem(
+                code="PIO_NO_ENV",
+                severity="error",
+                category="structure",
+                title="No [env:*] sections in platformio.ini",
+                message="platformio.ini does not define any target build environment.",
+                recommendation="Add at least one [env:esp32dev] section specifying platform, board, and framework.",
+            )
+        )
+
+    # 2. Platform & board family check
+    platform_lower = project.detected_platform.lower()
+    if "espressif32" in platform_lower or project.board_family in SUPPORTED_ESP32_FAMILIES:
+        capabilities["supported_platform"] = True
+        capabilities["nvs_supported"] = True
+        capabilities["littlefs_supported"] = True
+        capabilities["ap_sta_supported"] = True
+        items.append(
+            DiagnosticItem(
+                code="PLAT_ESP32_OK",
+                severity="ok",
+                category="compatibility",
+                title="ESP32 platform supported",
+                message=f"Board '{project.detected_board or 'generic'}' (family: {project.board_family}) on '{project.detected_platform or 'espressif32'}' is supported.",
+            )
+        )
+    elif project.project_type == "platformio":
+        compatible = False
+        items.append(
+            DiagnosticItem(
+                code="PLAT_UNSUPPORTED",
+                severity="error",
+                category="compatibility",
+                title="Unsupported platform/board",
+                message=f"Platform '{project.detected_platform}' / board '{project.detected_board}' is outside the v1.0 ESP32 support matrix.",
+                recommendation="Use an espressif32 board/platform (e.g., platform = espressif32, board = esp32dev).",
+            )
+        )
+
+    # 3. Framework check
+    frameworks = [f.strip().lower() for f in project.detected_framework.split(",") if f.strip()]
+    if "arduino" in frameworks:
+        capabilities["supported_framework"] = True
+        items.append(
+            DiagnosticItem(
+                code="FW_ARDUINO_OK",
+                severity="ok",
+                category="compatibility",
+                title="Arduino framework supported",
+                message="Arduino framework for ESP32 detected.",
+            )
+        )
+    elif project.project_type == "platformio":
+        compatible = False
+        items.append(
+            DiagnosticItem(
+                code="FW_UNSUPPORTED",
+                severity="error",
+                category="compatibility",
+                title="Unsupported firmware framework",
+                message=f"Detected framework '{project.detected_framework or 'none'}'. v1.0 supports 'arduino'.",
+                recommendation="Set 'framework = arduino' in your platformio.ini environment.",
+            )
+        )
+
+    # 4. OTA partition check
+    if env is not None and capabilities["supported_platform"]:
+        part = env.board_build_partitions.lower()
+        if part in NON_OTA_PARTITIONS:
+            capabilities["ota_supported"] = False
+            items.append(
+                DiagnosticItem(
+                    code="OTA_PARTITION_INCOMPATIBLE",
+                    severity="warning",
+                    category="ota",
+                    title="Partition table disables OTA",
+                    message=f"board_build.partitions is set to '{env.board_build_partitions}', which does not provide dual app OTA partitions.",
+                    recommendation="Switch to 'default.csv' or 'min_spiffs.csv' before installing the OTA Manager module.",
+                )
+            )
+        else:
+            capabilities["ota_supported"] = True
+            part_note = (
+                f"Configured partition table '{env.board_build_partitions}'."
+                if part
+                else "Using default ESP32 partition scheme (dual OTA slots available on 4MB+ flash)."
+            )
+            items.append(
+                DiagnosticItem(
+                    code="OTA_READY",
+                    severity="ok",
+                    category="ota",
+                    title="OTA partitions compatible",
+                    message=part_note,
+                )
+            )
+
+    # 5. Connectivity & NAT routing transparency (PRD §7)
+    if capabilities["ap_sta_supported"]:
+        has_napt_flag = False
+        if env:
+            joined_flags = " ".join(env.build_flags)
+            if "IP_NAPT" in joined_flags or "LWIP_IPV4_NAPT" in joined_flags:
+                has_napt_flag = True
+        capabilities["nat_routing_enabled"] = has_napt_flag
+        if has_napt_flag:
+            items.append(
+                DiagnosticItem(
+                    code="NET_NAT_FLAG_PRESENT",
+                    severity="info",
+                    category="network",
+                    title="lwIP NAPT flag detected",
+                    message="Build flags reference IP_NAPT. Verify your ESP-IDF/Arduino core supports NAPT forwarding.",
+                )
+            )
+        else:
+            items.append(
+                DiagnosticItem(
+                    code="NET_AP_STA_NO_NAT",
+                    severity="info",
+                    category="network",
+                    title="AP+STA supported (NAT/internet sharing not enabled by default)",
+                    message="STA, AP, and AP+STA modes work natively on ESP32, but AP+STA alone does not route internet traffic between interfaces.",
+                    recommendation="Internet sharing/routing requires explicit lwIP IP_NAPT / forwarding support in the SDK.",
+                )
+            )
+
+    # 6. Main source presence
+    if not project.has_main_source:
+        items.append(
+            DiagnosticItem(
+                code="SRC_NO_MAIN",
+                severity="warning",
+                category="structure",
+                title="No main source file detected",
+                message=f"Could not locate main.cpp inside '{project.src_dir}/'.",
+                recommendation="EUFI installs into lib/eufi/ and never overwrites your src/ code; add eufi.begin() and eufi.loop() to your entry file.",
+            )
+        )
+
+    # 7. Check for potential web server / port 80 conflicts in existing sources
+    root = Path(project.root_path)
+    existing_webserver_hits: list[str] = []
+    for rel in project.source_files[:50]:
+        fpath = root / rel
+        try:
+            text = fpath.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        if "WebServer " in text or "AsyncWebServer " in text:
+            existing_webserver_hits.append(rel)
+    if existing_webserver_hits:
+        items.append(
+            DiagnosticItem(
+                code="CONFLICT_WEBSERVER",
+                severity="warning",
+                category="conflict",
+                title="Existing HTTP server detected in user code",
+                message=f"Found WebServer/AsyncWebServer references in: {', '.join(existing_webserver_hits)}.",
+                recommendation="Configure EUFI HTTP port (e.g., 8080) or delegate routes to EUFI to avoid port 80 collisions.",
+            )
+        )
+
+    # 8. Security posture reminder (PRD §8)
+    items.append(
+        DiagnosticItem(
+            code="SEC_PROVISIONING_POLICY",
+            severity="info",
+            category="security",
+            title="Zero-default-password provisioning active",
+            message="EUFI never writes hardcoded credentials or default passwords. Devices require first-boot provisioning and use NVS salted SHA-256 hashes.",
+        )
+    )
+
+    # 9. PlatformIO CLI availability
+    pio_path = find_pio_executable()
+    if pio_path:
+        capabilities["pio_cli_available"] = True
+        capabilities["pio_cli_path"] = pio_path
+        items.append(
+            DiagnosticItem(
+                code="PIO_CLI_OK",
+                severity="ok",
+                category="toolchain",
+                title="PlatformIO CLI available",
+                message=f"Detected PlatformIO CLI at '{pio_path}'. Automated test compilation is available.",
+            )
+        )
+    else:
+        items.append(
+            DiagnosticItem(
+                code="PIO_CLI_MISSING",
+                severity="info",
+                category="toolchain",
+                title="PlatformIO CLI not found on PATH",
+                message="Module installation works without PlatformIO CLI, but post-install compile testing will be skipped.",
+                recommendation="Install PlatformIO Core (`pip install platformio` or VS Code PlatformIO IDE) to enable compile verification.",
+            )
+        )
+
+    return DiagnosticReport(
+        project=project,
+        compatible=compatible,
+        items=items,
+        capabilities=capabilities,
+    )

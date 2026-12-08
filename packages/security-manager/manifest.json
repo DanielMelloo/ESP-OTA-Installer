@@ -1,0 +1,73 @@
+{
+  "id": "eufi-security",
+  "name": "Security Manager",
+  "version": "1.0.0",
+  "description": "First-boot provisioning (no default password), salted SHA-256 credentials in NVS, bearer session auth, and GPIO recovery.",
+  "category": "security",
+  "trust_level": "official",
+  "author": "EUFI Project",
+  "required": false,
+  "compatibility": {
+    "platforms": ["espressif32"],
+    "frameworks": ["arduino"],
+    "boards": ["esp32*"],
+    "min_flash_mb": 4,
+    "notes": "Uses ESP32 hardware RNG (esp_fill_random) and mbedtls SHA-256."
+  },
+  "dependencies": {
+    "modules": ["eufi-core"],
+    "pio_lib_deps": [],
+    "build_flags": []
+  },
+  "files": [
+    {"source": "src/EufiSecurity.h", "target": "lib/eufi/EufiSecurity.h", "kind": "code"},
+    {"source": "src/EufiSecurity.cpp", "target": "lib/eufi/EufiSecurity.cpp", "kind": "code"}
+  ],
+  "web": {
+    "has_ui": true,
+    "section_id": "security",
+    "section_title": "Security",
+    "api_endpoints": [
+      "GET /api/security/status",
+      "POST /api/security/provision",
+      "POST /api/security/login",
+      "POST /api/security/logout",
+      "POST /api/security/password"
+    ]
+  },
+  "options": [
+    {
+      "key": "recovery_pin",
+      "label": "Hardware Recovery GPIO Pin",
+      "type": "int",
+      "default": 0,
+      "min": -1,
+      "max": 48,
+      "description": "Active-LOW button GPIO (e.g., GPIO 0 BOOT button) to reset credentials when held. Set -1 to disable."
+    },
+    {
+      "key": "recovery_hold_ms",
+      "label": "Recovery Hold Duration (ms)",
+      "type": "int",
+      "default": 5000,
+      "min": 2000,
+      "max": 30000,
+      "description": "Milliseconds the recovery pin must be held LOW to reset security provisioning."
+    },
+    {
+      "key": "session_ttl_sec",
+      "label": "Session Timeout (seconds)",
+      "type": "int",
+      "default": 1800,
+      "min": 120,
+      "max": 86400,
+      "description": "Inactivity duration before an authenticated web session expires."
+    }
+  ],
+  "cpp": {
+    "header": "EufiSecurity.h",
+    "class": "EufiSecurity",
+    "instance": "security",
+    "define": "EUFI_MODULE_SECURITY"
+  }
+}

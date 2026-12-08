@@ -1,0 +1,956 @@
+"""Idempotent, reversible firmware module installation & uninstallation engine."""
+
+from __future__ import annotations
+
+import difflib
+import json
+import re
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from installer import __version__ as INSTALLER_VERSION
+from installer.core.backup import create_backup, restore_backup
+from installer.core.catalog import ModuleCatalog
+from installer.core.detector import detect_project
+from installer.core.diagnostics import diagnose_project
+from installer.core.platformio_runner import run_build_test
+from installer.core.security_audit import redact_data, redact_text, sha256_bytes, sha256_file
+from installer.core.web_bundler import generate_littlefs_assets, generate_progmem_header
+from installer.models.package import ModuleManifest
+from installer.models.plan import ConflictItem, InstallPlan, PlannedFileAction
+from installer.models.project import ProjectInfo
+from installer.models.state import InstalledModuleRecord, OperationReport, ProjectState
+
+MANAGED_START = "; >>> EUFI MANAGED START"
+MANAGED_END = "; <<< EUFI MANAGED END"
+MANAGED_INLINE_TAG = "; [eufi-managed]"
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _state_path(root: Path) -> Path:
+    return root / ".eufi" / "state.json"
+
+
+def load_project_state(project_root: str | Path) -> ProjectState:
+    root = Path(project_root).expanduser().resolve()
+    sp = _state_path(root)
+    if not sp.is_file():
+        return ProjectState(installer_version=INSTALLER_VERSION)
+    return ProjectState.from_dict(json.loads(sp.read_text(encoding="utf-8")))
+
+
+def save_project_state(project_root: str | Path, state: ProjectState) -> None:
+    root = Path(project_root).expanduser().resolve()
+    sp = _state_path(root)
+    sp.parent.mkdir(parents=True, exist_ok=True)
+    state.updated_at = _utc_now()
+    state.installer_version = INSTALLER_VERSION
+    sp.write_text(json.dumps(state.to_dict(), indent=2), encoding="utf-8")
+
+
+def _make_diff_preview(old_text: str, new_text: str, rel_path: str, max_lines: int = 40) -> str:
+    diff = list(
+        difflib.unified_diff(
+            old_text.splitlines(),
+            new_text.splitlines(),
+            fromfile=f"a/{rel_path}",
+            tofile=f"b/{rel_path}",
+            lineterm="",
+        )
+    )
+    if len(diff) > max_lines:
+        diff = diff[:max_lines] + [f"... ({len(diff) - max_lines} more diff lines)"]
+    return "\n".join(diff)
+
+
+def _strip_eufi_managed_lines(ini_text: str) -> str:
+    """Remove previously injected EUFI managed blocks and inline-tagged lines."""
+    lines = ini_text.splitlines()
+    out: list[str] = []
+    inside_block = False
+    for line in lines:
+        stripped = line.strip()
+        if stripped == MANAGED_START:
+            inside_block = True
+            continue
+        if stripped == MANAGED_END:
+            inside_block = False
+            continue
+        if inside_block:
+            continue
+        if MANAGED_INLINE_TAG in line:
+            continue
+        out.append(line)
+    # Trim trailing excessive blank lines
+    result = "\n".join(out).rstrip() + "\n"
+    return result
+
+
+def _patch_platformio_ini(
+    ini_text: str,
+    env_name: str,
+    lib_deps: list[str],
+    build_flags: list[str],
+    use_littlefs: bool = False,
+) -> str:
+    """Cleanly apply or remove EUFI settings in platformio.ini without clobbering user entries."""
+    cleaned = _strip_eufi_managed_lines(ini_text)
+    if not lib_deps and not build_flags and not use_littlefs:
+        return cleaned
+
+    lines = cleaned.splitlines()
+    target_header = f"[env:{env_name}]"
+    sec_start = -1
+    sec_end = len(lines)
+
+    for idx, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped == target_header:
+            sec_start = idx
+            continue
+        if sec_start != -1 and stripped.startswith("[") and stripped.endswith("]"):
+            sec_end = idx
+            break
+
+    if sec_start == -1:
+        # Section not found; return cleaned text safely without guessing
+        return cleaned
+
+    section_lines = lines[sec_start:sec_end]
+
+    def _inject_list_option(sec: list[str], key: str, values: list[str]) -> tuple[list[str], bool]:
+        if not values:
+            return sec, False
+        key_re = re.compile(rf"^\s*{re.escape(key)}\s*=")
+        key_idx = -1
+        for i, ln in enumerate(sec):
+            if key_re.match(ln):
+                key_idx = i
+                break
+        if key_idx == -1:
+            return sec, False
+
+        # Find end of existing multiline value for this key
+        insert_at = key_idx + 1
+        existing_values: set[str] = set()
+        first_val = sec[key_idx].split("=", 1)[1].strip()
+        if first_val:
+            existing_values.add(first_val)
+        while insert_at < len(sec):
+            nxt = sec[insert_at]
+            if nxt.startswith((" ", "\t")) or not nxt.strip():
+                if nxt.strip():
+                    existing_values.add(nxt.strip())
+                insert_at += 1
+            else:
+                break
+
+        to_insert = [
+            f"    {val} {MANAGED_INLINE_TAG}"
+            for val in values
+            if val not in existing_values
+        ]
+        if not to_insert:
+            return sec, True
+        return sec[:insert_at] + to_insert + sec[insert_at:], True
+
+    section_lines, injected_deps = _inject_list_option(section_lines, "lib_deps", lib_deps)
+    section_lines, injected_flags = _inject_list_option(section_lines, "build_flags", build_flags)
+
+    has_fs = any(
+        re.match(r"^\s*board_build\.filesystem\s*=", ln) for ln in section_lines
+    )
+
+    managed_block: list[str] = []
+    if lib_deps and not injected_deps:
+        managed_block.append("lib_deps =")
+        for dep in lib_deps:
+            managed_block.append(f"    {dep}")
+    if build_flags and not injected_flags:
+        managed_block.append("build_flags =")
+        for flag in build_flags:
+            managed_block.append(f"    {flag}")
+    if use_littlefs and not has_fs:
+        managed_block.append("board_build.filesystem = littlefs")
+
+    if managed_block:
+        # Remove trailing empty lines inside section before appending managed block
+        while section_lines and not section_lines[-1].strip():
+            section_lines.pop()
+        section_lines.append(MANAGED_START)
+        section_lines.extend(managed_block)
+        section_lines.append(MANAGED_END)
+
+    new_lines = lines[:sec_start] + section_lines + ([""] if sec_end < len(lines) else []) + lines[sec_end:]
+    return "\n".join(new_lines).rstrip() + "\n"
+
+
+def _merge_options(
+    manifests: list[ModuleManifest],
+    user_options: dict[str, dict[str, Any]] | None,
+) -> dict[str, dict[str, Any]]:
+    merged: dict[str, dict[str, Any]] = {}
+    user_options = user_options or {}
+    for m in manifests:
+        opts: dict[str, Any] = {}
+        for spec in m.options:
+            opts[spec.key] = spec.default
+        if m.id in user_options:
+            for k, v in user_options[m.id].items():
+                opts[k] = v
+        merged[m.id] = opts
+    return merged
+
+
+def _generate_library_json(manifests: list[ModuleManifest]) -> str:
+    deps: dict[str, str] = {}
+    for m in manifests:
+        for dep in m.dependencies.pio_lib_deps:
+            if "@" in dep:
+                name, ver = dep.split("@", 1)
+                deps[name.strip()] = ver.strip()
+            else:
+                deps[dep.strip()] = "*"
+    payload = {
+        "name": "EUFI",
+        "version": INSTALLER_VERSION,
+        "description": "ESP Universal Framework Installer managed firmware library",
+        "frameworks": "arduino",
+        "platforms": "espressif32",
+        "dependencies": deps,
+        "build": {
+            "libArchive": False,
+        },
+    }
+    return json.dumps(payload, indent=2) + "\n"
+
+
+def _generate_eufi_config_h(
+    manifests: list[ModuleManifest],
+    options: dict[str, dict[str, Any]],
+) -> str:
+    lines = [
+        "#pragma once",
+        "// Auto-generated by ESP Universal Framework Installer. Do not store passwords here.",
+        f'#define EUFI_FRAMEWORK_VERSION "{INSTALLER_VERSION}"',
+        "",
+    ]
+    ids = {m.id for m in manifests}
+    for m in manifests:
+        if m.cpp_define:
+            lines.append(f"#define {m.cpp_define} 1")
+
+    core_opts = options.get("eufi-core", {})
+    http_port = int(core_opts.get("http_port", 80))
+    device_prefix = str(core_opts.get("device_prefix", "eufi"))
+    lines.append(f"#define EUFI_HTTP_PORT {http_port}")
+    lines.append(f'#define EUFI_DEFAULT_HOSTNAME_PREFIX "{device_prefix}"')
+
+    if "eufi-security" in ids:
+        sec_opts = options.get("eufi-security", {})
+        rec_pin = int(sec_opts.get("recovery_pin", 0))
+        rec_hold = int(sec_opts.get("recovery_hold_ms", 5000))
+        session_ttl = int(sec_opts.get("session_ttl_sec", 1800))
+        lines.append(f"#define EUFI_RECOVERY_PIN {rec_pin}")
+        lines.append(f"#define EUFI_RECOVERY_HOLD_MS {rec_hold}")
+        lines.append(f"#define EUFI_SESSION_TTL_SEC {session_ttl}")
+
+    if "eufi-web-dashboard" in ids:
+        web_opts = options.get("eufi-web-dashboard", {})
+        storage_mode = str(web_opts.get("storage_mode", "progmem")).lower()
+        lines.append(
+            f"#define EUFI_WEB_USE_LITTLEFS {1 if storage_mode == 'littlefs' else 0}"
+        )
+
+    if "eufi-ap" in ids:
+        ap_opts = options.get("eufi-ap", {})
+        ap_channel = int(ap_opts.get("default_channel", 1))
+        ap_max_conn = int(ap_opts.get("max_connections", 4))
+        lines.append(f"#define EUFI_AP_DEFAULT_CHANNEL {ap_channel}")
+        lines.append(f"#define EUFI_AP_MAX_CONNECTIONS {ap_max_conn}")
+
+    return "\n".join(lines) + "\n"
+
+
+def _generate_eufi_framework_h(manifests: list[ModuleManifest]) -> str:
+    includes = ['#include "EufiConfig.h"', '#include "EufiCore.h"']
+    members: list[str] = []
+    getters: list[str] = []
+    for m in manifests:
+        if m.id == "eufi-core":
+            continue
+        if m.cpp_header:
+            includes.append(f'#include "{m.cpp_header}"')
+        if m.cpp_class and m.cpp_instance:
+            members.append(f"    {m.cpp_class} {m.cpp_instance};")
+            getters.append(f"    {m.cpp_class}& {m.cpp_instance}Module() {{ return {m.cpp_instance}; }}")
+
+    lines = [
+        "#pragma once",
+        "// Auto-generated facade by ESP Universal Framework Installer.",
+        "// Include <EufiFramework.h> in your src/main.cpp and call eufi.begin() / eufi.loop().",
+        *includes,
+        "",
+        "class EufiFramework {",
+        "public:",
+        "    EufiFramework();",
+        "    bool begin();",
+        "    void loop();",
+        "    EufiKernel& kernel() { return _kernel; }",
+        *getters,
+        "",
+        "private:",
+        "    EufiKernel _kernel;",
+        *members,
+        "    bool _initialized = false;",
+        "};",
+        "",
+        "extern EufiFramework eufi;",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def _generate_eufi_framework_cpp(manifests: list[ModuleManifest]) -> str:
+    reg_lines: list[str] = []
+    for m in manifests:
+        if m.id == "eufi-core":
+            continue
+        if m.cpp_instance:
+            reg_lines.append(f"    _kernel.registerModule(&{m.cpp_instance});")
+
+    lines = [
+        '#include "EufiFramework.h"',
+        "",
+        "EufiFramework eufi;",
+        "",
+        "EufiFramework::EufiFramework() {}",
+        "",
+        "bool EufiFramework::begin() {",
+        "    if (_initialized) {",
+        "        return true;",
+        "    }",
+        *reg_lines,
+        "    _initialized = _kernel.begin();",
+        "    return _initialized;",
+        "}",
+        "",
+        "void EufiFramework::loop() {",
+        "    if (!_initialized) {",
+        "        return;",
+        "    }",
+        "    _kernel.loop();",
+        "}",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def _integration_snippet() -> str:
+    return (
+        "#include <Arduino.h>\n"
+        "#include <EufiFramework.h>\n\n"
+        "void setup() {\n"
+        "    Serial.begin(115200);\n"
+        "    eufi.begin();\n"
+        "}\n\n"
+        "void loop() {\n"
+        "    eufi.loop();\n"
+        "}\n"
+    )
+
+
+class InstallerEngine:
+    """Orchestrates preview, backup, idempotent install, uninstall, and verification."""
+
+    def __init__(self, catalog: ModuleCatalog | None = None) -> None:
+        self.catalog = catalog or ModuleCatalog()
+
+    def _compute_generated_files(
+        self,
+        manifests: list[ModuleManifest],
+        options: dict[str, dict[str, Any]],
+    ) -> dict[str, bytes]:
+        generated: dict[str, bytes] = {}
+        generated["lib/eufi/library.json"] = _generate_library_json(manifests).encode("utf-8")
+        generated["lib/eufi/EufiConfig.h"] = _generate_eufi_config_h(manifests, options).encode("utf-8")
+        generated["lib/eufi/EufiFramework.h"] = _generate_eufi_framework_h(manifests).encode("utf-8")
+        generated["lib/eufi/EufiFramework.cpp"] = _generate_eufi_framework_cpp(manifests).encode("utf-8")
+
+        ids = {m.id for m in manifests}
+        if "eufi-web-dashboard" in ids:
+            web_manifest = self.catalog.get("eufi-web-dashboard")
+            web_src = Path(web_manifest.package_dir) / "web_src"
+            if web_src.is_dir():
+                header = generate_progmem_header(web_src)
+                generated["lib/eufi/EufiWebAssets.h"] = header.encode("utf-8")
+                storage_mode = str(
+                    options.get("eufi-web-dashboard", {}).get("storage_mode", "progmem")
+                ).lower()
+                if storage_mode == "littlefs":
+                    for rel_path, gz_bytes in generate_littlefs_assets(web_src).items():
+                        generated[rel_path] = gz_bytes
+
+        return generated
+
+    def _tracked_hashes(self, state: ProjectState) -> dict[str, str]:
+        tracked: dict[str, str] = dict(state.generated_files)
+        for mod in state.modules.values():
+            tracked.update(mod.managed_files)
+        return tracked
+
+    def preview_install(
+        self,
+        project_path: str | Path,
+        selected_modules: list[str],
+        options: dict[str, dict[str, Any]] | None = None,
+        selected_env: str | None = None,
+        allow_unverified: bool = False,
+        overwrite_conflicts: bool = False,
+    ) -> InstallPlan:
+        """Compute every file creation, update, patch, skip, and conflict without modifying disk."""
+        project: ProjectInfo = detect_project(project_path, selected_env=selected_env)
+        root = Path(project.root_path)
+        state = load_project_state(root)
+
+        if not selected_modules:
+            raise ValueError("Select at least one module to install.")
+
+        # Union already-installed modules with newly selected modules so facade stays complete
+        combined_requested = list(dict.fromkeys([*state.modules.keys(), *selected_modules]))
+        resolved_ids, auto_added = self.catalog.resolve_dependencies(combined_requested)
+        manifests = [self.catalog.get(mid) for mid in resolved_ids]
+        merged_options = _merge_options(manifests, options)
+
+        actions: list[PlannedFileAction] = []
+        conflicts: list[ConflictItem] = []
+        warnings: list[str] = []
+        pio_lib_deps: list[str] = []
+        build_flags: list[str] = []
+
+        # Compatibility & package trust verification
+        for m in manifests:
+            is_ok, reasons = self.catalog.is_compatible(m, project)
+            if not is_ok:
+                for r in reasons:
+                    warnings.append(f"[{m.id}] Compatibility issue: {r}")
+            if not m.verified:
+                for w in m.verification_warnings:
+                    warnings.append(f"[{m.id}] Security/integrity warning: {w}")
+                if not allow_unverified:
+                    conflicts.append(
+                        ConflictItem(
+                            path=f"package:{m.id}",
+                            module_id=m.id,
+                            reason="Package is third-party or failed checksum verification.",
+                            resolution_hint="Review package contents and enable allow_unverified if you trust it.",
+                        )
+                    )
+            for dep in m.dependencies.pio_lib_deps:
+                if dep not in pio_lib_deps:
+                    pio_lib_deps.append(dep)
+            for flag in m.dependencies.build_flags:
+                if flag not in build_flags:
+                    build_flags.append(flag)
+
+        tracked = self._tracked_hashes(state)
+
+        # Evaluate package files
+        def _evaluate_target(rel_target: str, new_bytes: bytes, module_id: str) -> None:
+            target_path = root / rel_target
+            new_hash = sha256_bytes(new_bytes)
+            if not target_path.exists():
+                actions.append(
+                    PlannedFileAction(
+                        path=rel_target,
+                        action="create",
+                        module_id=module_id,
+                        reason=f"Install file from {module_id}",
+                    )
+                )
+                return
+
+            existing_hash = sha256_file(target_path)
+            if existing_hash == new_hash:
+                actions.append(
+                    PlannedFileAction(
+                        path=rel_target,
+                        action="skip",
+                        module_id=module_id,
+                        reason="Already up to date (idempotent).",
+                    )
+                )
+                return
+
+            prev_tracked_hash = tracked.get(rel_target)
+            if prev_tracked_hash is None:
+                if overwrite_conflicts:
+                    actions.append(
+                        PlannedFileAction(
+                            path=rel_target,
+                            action="update",
+                            module_id=module_id,
+                            reason="User explicitly approved overwriting unmanaged file.",
+                        )
+                    )
+                else:
+                    conflicts.append(
+                        ConflictItem(
+                            path=rel_target,
+                            module_id=module_id,
+                            reason="File already exists and is not managed by EUFI.",
+                            resolution_hint="Rename/move the existing file or explicitly approve overwrite.",
+                        )
+                    )
+                    actions.append(
+                        PlannedFileAction(
+                            path=rel_target,
+                            action="conflict",
+                            module_id=module_id,
+                            reason="Existing unmanaged file would be overwritten.",
+                        )
+                    )
+            elif prev_tracked_hash != existing_hash:
+                if overwrite_conflicts:
+                    actions.append(
+                        PlannedFileAction(
+                            path=rel_target,
+                            action="update",
+                            module_id=module_id,
+                            reason="User explicitly approved overwriting locally modified managed file.",
+                        )
+                    )
+                else:
+                    conflicts.append(
+                        ConflictItem(
+                            path=rel_target,
+                            module_id=module_id,
+                            reason="Managed file was manually modified by the user since last install.",
+                            resolution_hint="Back up your edits or explicitly approve overwrite.",
+                        )
+                    )
+                    actions.append(
+                        PlannedFileAction(
+                            path=rel_target,
+                            action="conflict",
+                            module_id=module_id,
+                            reason="Local user edits detected in managed file.",
+                        )
+                    )
+            else:
+                actions.append(
+                    PlannedFileAction(
+                        path=rel_target,
+                        action="update",
+                        module_id=module_id,
+                        reason=f"Update managed file from {module_id}",
+                    )
+                )
+
+        for m in manifests:
+            pkg_dir = Path(m.package_dir)
+            for fspec in m.files:
+                src_path = pkg_dir / fspec.source
+                if not src_path.is_file():
+                    conflicts.append(
+                        ConflictItem(
+                            path=fspec.target,
+                            module_id=m.id,
+                            reason=f"Source file missing in package: {fspec.source}",
+                            resolution_hint="Verify package integrity.",
+                        )
+                    )
+                    continue
+                _evaluate_target(fspec.target, src_path.read_bytes(), m.id)
+
+        # Evaluate generated files (facade, config, library.json, web assets)
+        generated_files = self._compute_generated_files(manifests, merged_options)
+        for rel_target, content_bytes in generated_files.items():
+            owner = "eufi-web-dashboard" if "WebAssets" in rel_target or rel_target.startswith("data/eufi/") else "eufi-core"
+            _evaluate_target(rel_target, content_bytes, owner)
+
+        # Evaluate platformio.ini managed patch
+        if project.project_type == "platformio" and project.selected_env:
+            ini_path = root / "platformio.ini"
+            old_ini = ini_path.read_text(encoding="utf-8", errors="replace")
+            use_littlefs = (
+                "eufi-web-dashboard" in resolved_ids
+                and str(merged_options.get("eufi-web-dashboard", {}).get("storage_mode", "progmem")).lower() == "littlefs"
+            )
+            new_ini = _patch_platformio_ini(
+                old_ini,
+                env_name=project.selected_env,
+                lib_deps=pio_lib_deps,
+                build_flags=build_flags,
+                use_littlefs=use_littlefs,
+            )
+            if new_ini != old_ini:
+                actions.append(
+                    PlannedFileAction(
+                        path="platformio.ini",
+                        action="patch",
+                        module_id="eufi-core",
+                        reason=f"Add EUFI managed dependencies/flags to [env:{project.selected_env}]",
+                        diff_preview=_make_diff_preview(old_ini, new_ini, "platformio.ini"),
+                    )
+                )
+            else:
+                actions.append(
+                    PlannedFileAction(
+                        path="platformio.ini",
+                        action="skip",
+                        module_id="eufi-core",
+                        reason="platformio.ini already contains required EUFI settings.",
+                    )
+                )
+
+        # Surface OTA / NAT diagnostic warnings relevant to selected modules
+        diag = diagnose_project(project)
+        if "eufi-ota" in resolved_ids and not diag.capabilities.get("ota_supported", True):
+            warnings.append(
+                "OTA Manager selected, but current partition table disables dual-slot OTA. Switch board_build.partitions to default.csv or min_spiffs.csv."
+            )
+        if "eufi-ap" in resolved_ids and not diag.capabilities.get("nat_routing_enabled", False):
+            warnings.append(
+                "Access Point Manager supports STA, AP, and AP+STA. Sharing internet (NAT routing) between interfaces is NOT enabled automatically by AP+STA."
+            )
+
+        return InstallPlan(
+            project_root=str(root),
+            selected_modules=selected_modules,
+            resolved_modules=resolved_ids,
+            auto_added_dependencies=auto_added,
+            options=merged_options,
+            file_actions=actions,
+            conflicts=conflicts,
+            warnings=warnings,
+            pio_lib_deps_to_add=pio_lib_deps,
+            build_flags_to_add=build_flags,
+            can_proceed=len(conflicts) == 0 and diag.compatible,
+        )
+
+    def install(
+        self,
+        project_path: str | Path,
+        selected_modules: list[str],
+        options: dict[str, dict[str, Any]] | None = None,
+        selected_env: str | None = None,
+        allow_unverified: bool = False,
+        overwrite_conflicts: bool = False,
+        run_compile_test: bool = False,
+    ) -> OperationReport:
+        """Create mandatory backup, install modules idempotently, validate, and report."""
+        started_at = _utc_now()
+        project = detect_project(project_path, selected_env=selected_env)
+        root = Path(project.root_path)
+
+        plan = self.preview_install(
+            project_path=root,
+            selected_modules=selected_modules,
+            options=options,
+            selected_env=project.selected_env or selected_env,
+            allow_unverified=allow_unverified,
+            overwrite_conflicts=overwrite_conflicts,
+        )
+
+        report = OperationReport(
+            operation="install",
+            success=False,
+            started_at=started_at,
+            finished_at=started_at,
+            project_root=str(root),
+            modules_affected=list(plan.resolved_modules),
+            warnings=list(plan.warnings),
+            integration_snippet=_integration_snippet(),
+        )
+
+        if plan.conflicts:
+            report.errors = [
+                f"Conflict on '{c.path}': {c.reason} ({c.resolution_hint})"
+                for c in plan.conflicts
+            ]
+            report.finished_at = _utc_now()
+            return report
+
+        diag = diagnose_project(project)
+        if not diag.compatible:
+            report.errors = [
+                f"{item.title}: {item.message}" for item in diag.errors
+            ] or ["Project is not compatible with selected ESP32/Arduino modules."]
+            report.finished_at = _utc_now()
+            return report
+
+        # Mandatory backup before ANY filesystem mutation (PRD §4, §14)
+        backup = create_backup(root, reason="pre-install")
+        report.backup_id = backup.backup_id
+
+        try:
+            manifests = [self.catalog.get(mid) for mid in plan.resolved_modules]
+            state = load_project_state(root)
+            state.selected_env = project.selected_env
+            now = _utc_now()
+
+            # Write package files
+            for m in manifests:
+                pkg_dir = Path(m.package_dir)
+                mod_files: dict[str, str] = {}
+                for fspec in m.files:
+                    src = pkg_dir / fspec.source
+                    dst = root / fspec.target
+                    data = src.read_bytes()
+                    new_hash = sha256_bytes(data)
+                    if dst.exists() and sha256_file(dst) == new_hash:
+                        report.skipped_files.append(fspec.target)
+                    else:
+                        existed = dst.exists()
+                        dst.parent.mkdir(parents=True, exist_ok=True)
+                        dst.write_bytes(data)
+                        if existed:
+                            report.updated_files.append(fspec.target)
+                        else:
+                            report.created_files.append(fspec.target)
+                    mod_files[fspec.target] = new_hash
+
+                state.modules[m.id] = InstalledModuleRecord(
+                    module_id=m.id,
+                    version=m.version,
+                    installed_at=now,
+                    options=redact_data(plan.options.get(m.id, {})),
+                    managed_files=mod_files,
+                )
+
+            # Write generated files
+            generated = self._compute_generated_files(manifests, plan.options)
+            new_gen_hashes: dict[str, str] = {}
+            for rel_target, data in generated.items():
+                dst = root / rel_target
+                new_hash = sha256_bytes(data)
+                if dst.exists() and sha256_file(dst) == new_hash:
+                    report.skipped_files.append(rel_target)
+                else:
+                    existed = dst.exists()
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    dst.write_bytes(data)
+                    if existed:
+                        report.updated_files.append(rel_target)
+                    else:
+                        report.created_files.append(rel_target)
+                new_gen_hashes[rel_target] = new_hash
+            state.generated_files = new_gen_hashes
+
+            # Patch platformio.ini safely
+            if project.project_type == "platformio" and project.selected_env:
+                ini_path = root / "platformio.ini"
+                old_ini = ini_path.read_text(encoding="utf-8", errors="replace")
+                use_littlefs = (
+                    "eufi-web-dashboard" in plan.resolved_modules
+                    and str(plan.options.get("eufi-web-dashboard", {}).get("storage_mode", "progmem")).lower() == "littlefs"
+                )
+                new_ini = _patch_platformio_ini(
+                    old_ini,
+                    env_name=project.selected_env,
+                    lib_deps=plan.pio_lib_deps_to_add,
+                    build_flags=plan.build_flags_to_add,
+                    use_littlefs=use_littlefs,
+                )
+                if new_ini != old_ini:
+                    ini_path.write_text(new_ini, encoding="utf-8")
+                    report.patched_files.append("platformio.ini")
+                else:
+                    report.skipped_files.append("platformio.ini")
+
+            save_project_state(root, state)
+
+            # Optional PlatformIO compile test
+            if run_compile_test:
+                report.build_test = run_build_test(root, environment=project.selected_env or None)
+                if report.build_test.get("executed") and not report.build_test.get("success"):
+                    report.warnings.append(
+                        "PlatformIO test build reported errors. Review build_test output or restore backup if needed."
+                    )
+
+            report.success = True
+            report.finished_at = _utc_now()
+            self._write_operation_log(root, report)
+            return report
+
+        except Exception as exc:  # noqa: BLE001
+            # Automatic rollback on unexpected failure
+            report.errors.append(redact_text(f"Installation failed: {exc}"))
+            try:
+                restore_backup(root, backup.backup_id)
+                report.rolled_back = True
+                report.warnings.append(f"Automatic rollback restored backup '{backup.backup_id}'.")
+            except Exception as rollback_exc:  # noqa: BLE001
+                report.errors.append(redact_text(f"Rollback failed: {rollback_exc}"))
+            report.success = False
+            report.finished_at = _utc_now()
+            return report
+
+    def uninstall(
+        self,
+        project_path: str | Path,
+        module_ids: list[str],
+        force_modified: bool = False,
+    ) -> OperationReport:
+        """Uninstall selected modules without removing user-owned or user-modified files."""
+        started_at = _utc_now()
+        project = detect_project(project_path)
+        root = Path(project.root_path)
+        state = load_project_state(root)
+
+        report = OperationReport(
+            operation="uninstall",
+            success=False,
+            started_at=started_at,
+            finished_at=started_at,
+            project_root=str(root),
+            modules_affected=list(module_ids),
+        )
+
+        installed_ids = set(state.modules.keys())
+        target_ids = set(module_ids)
+        unknown = target_ids - installed_ids
+        if unknown:
+            report.errors.append(f"Module(s) not installed: {', '.join(sorted(unknown))}")
+            report.finished_at = _utc_now()
+            return report
+
+        # Prevent breaking remaining installed modules that depend on targets
+        blockers = self.catalog.find_dependents(target_ids, installed_ids)
+        if blockers:
+            for dependent, needed in blockers.items():
+                report.errors.append(
+                    f"Cannot uninstall {', '.join(needed)} while '{dependent}' is still installed."
+                )
+            report.finished_at = _utc_now()
+            return report
+
+        backup = create_backup(root, reason="pre-uninstall")
+        report.backup_id = backup.backup_id
+
+        try:
+            for mid in sorted(target_ids):
+                rec = state.modules.pop(mid)
+                for rel_path, expected_hash in rec.managed_files.items():
+                    fpath = root / rel_path
+                    if not fpath.is_file():
+                        continue
+                    actual_hash = sha256_file(fpath)
+                    if actual_hash != expected_hash and not force_modified:
+                        report.warnings.append(
+                            f"Preserved '{rel_path}' because it was modified by the user."
+                        )
+                        report.skipped_files.append(rel_path)
+                        continue
+                    fpath.unlink()
+                    report.removed_files.append(rel_path)
+
+            remaining_ids = list(state.modules.keys())
+            if not remaining_ids:
+                # Remove all generated EUFI files cleanly
+                for rel_path, expected_hash in list(state.generated_files.items()):
+                    fpath = root / rel_path
+                    if fpath.is_file():
+                        if sha256_file(fpath) == expected_hash or force_modified:
+                            fpath.unlink()
+                            report.removed_files.append(rel_path)
+                        else:
+                            report.warnings.append(
+                                f"Preserved modified generated file '{rel_path}'."
+                            )
+                state.generated_files.clear()
+
+                # Clean up empty lib/eufi directory
+                eufi_lib = root / "lib" / "eufi"
+                if eufi_lib.is_dir() and not any(eufi_lib.iterdir()):
+                    eufi_lib.rmdir()
+
+                # Remove managed lines from platformio.ini
+                ini_path = root / "platformio.ini"
+                if ini_path.is_file():
+                    old_ini = ini_path.read_text(encoding="utf-8", errors="replace")
+                    new_ini = _strip_eufi_managed_lines(old_ini)
+                    if new_ini != old_ini:
+                        ini_path.write_text(new_ini, encoding="utf-8")
+                        report.patched_files.append("platformio.ini")
+            else:
+                # Regenerate facade, config, and platformio.ini for remaining modules
+                resolved_rem, _ = self.catalog.resolve_dependencies(remaining_ids)
+                rem_manifests = [self.catalog.get(mid) for mid in resolved_rem]
+                rem_opts = {
+                    mid: state.modules[mid].options
+                    for mid in resolved_rem
+                    if mid in state.modules
+                }
+                merged_opts = _merge_options(rem_manifests, rem_opts)
+                new_generated = self._compute_generated_files(rem_manifests, merged_opts)
+
+                # Remove obsolete generated files (e.g., EufiWebAssets.h when web-dashboard removed)
+                for old_rel, old_hash in list(state.generated_files.items()):
+                    if old_rel not in new_generated:
+                        fpath = root / old_rel
+                        if fpath.is_file() and (sha256_file(fpath) == old_hash or force_modified):
+                            fpath.unlink()
+                            report.removed_files.append(old_rel)
+
+                new_gen_hashes: dict[str, str] = {}
+                for rel_path, data in new_generated.items():
+                    dst = root / rel_path
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    dst.write_bytes(data)
+                    new_gen_hashes[rel_path] = sha256_bytes(data)
+                    report.updated_files.append(rel_path)
+                state.generated_files = new_gen_hashes
+
+                # Re-patch platformio.ini with remaining deps/flags
+                ini_path = root / "platformio.ini"
+                if ini_path.is_file() and (state.selected_env or project.selected_env):
+                    env_name = state.selected_env or project.selected_env
+                    deps: list[str] = []
+                    flags: list[str] = []
+                    for m in rem_manifests:
+                        for d in m.dependencies.pio_lib_deps:
+                            if d not in deps:
+                                deps.append(d)
+                        for f in m.dependencies.build_flags:
+                            if f not in flags:
+                                flags.append(f)
+                    use_lfs = (
+                        "eufi-web-dashboard" in resolved_rem
+                        and str(merged_opts.get("eufi-web-dashboard", {}).get("storage_mode", "progmem")).lower() == "littlefs"
+                    )
+                    old_ini = ini_path.read_text(encoding="utf-8", errors="replace")
+                    new_ini = _patch_platformio_ini(old_ini, env_name, deps, flags, use_lfs)
+                    if new_ini != old_ini:
+                        ini_path.write_text(new_ini, encoding="utf-8")
+                        report.patched_files.append("platformio.ini")
+
+            save_project_state(root, state)
+            report.success = True
+            report.finished_at = _utc_now()
+            self._write_operation_log(root, report)
+            return report
+
+        except Exception as exc:  # noqa: BLE001
+            report.errors.append(redact_text(f"Uninstall failed: {exc}"))
+            try:
+                restore_backup(root, backup.backup_id)
+                report.rolled_back = True
+            except Exception as rb_exc:  # noqa: BLE001
+                report.errors.append(redact_text(f"Rollback failed: {rb_exc}"))
+            report.success = False
+            report.finished_at = _utc_now()
+            return report
+
+    def _write_operation_log(self, root: Path, report: OperationReport) -> None:
+        logs_dir = root / ".eufi" / "reports"
+        logs_dir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%fZ")
+        log_path = logs_dir / f"{stamp}_{report.operation}.json"
+        sanitized = redact_data(report.to_dict())
+        log_path.write_text(json.dumps(sanitized, indent=2), encoding="utf-8")

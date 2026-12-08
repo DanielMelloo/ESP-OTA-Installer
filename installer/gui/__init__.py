@@ -1,0 +1,1 @@
+"""PyWebView desktop GUI package."""

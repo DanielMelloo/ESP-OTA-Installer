@@ -1,0 +1,190 @@
+"""PyWebView desktop application and Python <-> JavaScript bridge."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from installer import __app_name__, __version__
+from installer.core.backup import list_backups, restore_backup
+from installer.core.catalog import ModuleCatalog
+from installer.core.detector import detect_project
+from installer.core.diagnostics import diagnose_project
+from installer.core.engine import InstallerEngine, load_project_state
+
+
+class DesktopApi:
+    """Exposed to the PyWebView frontend via window.pywebview.api."""
+
+    def __init__(self, initial_project: str | None = None) -> None:
+        self.catalog = ModuleCatalog()
+        self.engine = InstallerEngine(catalog=self.catalog)
+        self.initial_project = initial_project or ""
+        self._window: Any = None
+
+    def attach_window(self, window: Any) -> None:
+        self._window = window
+
+    def get_app_meta(self) -> dict[str, Any]:
+        repo_root = Path(__file__).resolve().parents[2]
+        sandbox_dir = repo_root / "sandbox" / "esp32-test-project"
+        sample_dir = repo_root / "examples" / "esp32-pio-sample"
+        chosen = sandbox_dir if sandbox_dir.is_dir() else sample_dir
+        return {
+            "app_name": __app_name__,
+            "version": __version__,
+            "initial_project": self.initial_project,
+            "sample_project": str(chosen) if chosen.is_dir() else "",
+        }
+
+    def select_project_folder(self) -> dict[str, Any]:
+        if self._window is None:
+            return {"ok": False, "path": "", "error": "Desktop window not attached."}
+        import webview  # type: ignore
+
+        folder_mode = getattr(webview, "FileDialog", None)
+        dialog_type = folder_mode.FOLDER if folder_mode else webview.FOLDER_DIALOG
+        selected = self._window.create_file_dialog(dialog_type)
+        if not selected:
+            return {"ok": False, "path": ""}
+        chosen = selected[0] if isinstance(selected, (list, tuple)) else str(selected)
+        return {"ok": True, "path": str(chosen)}
+
+    def list_catalog(self) -> dict[str, Any]:
+        self.catalog.reload()
+        return {
+            "ok": True,
+            "modules": [m.to_dict() for m in self.catalog.list_modules()],
+        }
+
+    def analyze_project(self, project_path: str, env_name: str | None = None) -> dict[str, Any]:
+        try:
+            self.catalog.reload()
+            project = detect_project(project_path, selected_env=env_name or None)
+            diagnostics = diagnose_project(project)
+            state = load_project_state(project.root_path)
+            backups = list_backups(project.root_path)
+
+            modules_out: list[dict[str, Any]] = []
+            for m in self.catalog.list_modules():
+                ok, reasons = self.catalog.is_compatible(m, project)
+                entry = m.to_dict()
+                entry["compatible"] = ok
+                entry["compatibility_reasons"] = reasons
+                entry["installed"] = m.id in state.modules
+                entry["installed_version"] = (
+                    state.modules[m.id].version if m.id in state.modules else ""
+                )
+                entry["saved_options"] = (
+                    state.modules[m.id].options if m.id in state.modules else {}
+                )
+                modules_out.append(entry)
+
+            return {
+                "ok": True,
+                "project": project.to_dict(),
+                "diagnostics": diagnostics.to_dict(),
+                "modules": modules_out,
+                "backups": [b.to_dict() for b in backups],
+                "state": state.to_dict(),
+            }
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": str(exc)}
+
+    def preview_install(
+        self,
+        project_path: str,
+        selected_modules: list[str],
+        options: dict[str, dict[str, Any]] | None = None,
+        env_name: str | None = None,
+        overwrite_conflicts: bool = False,
+    ) -> dict[str, Any]:
+        try:
+            plan = self.engine.preview_install(
+                project_path=project_path,
+                selected_modules=selected_modules,
+                options=options,
+                selected_env=env_name or None,
+                overwrite_conflicts=overwrite_conflicts,
+            )
+            return {"ok": True, "plan": plan.to_dict()}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": str(exc)}
+
+    def run_install(
+        self,
+        project_path: str,
+        selected_modules: list[str],
+        options: dict[str, dict[str, Any]] | None = None,
+        env_name: str | None = None,
+        overwrite_conflicts: bool = False,
+        run_compile_test: bool = False,
+    ) -> dict[str, Any]:
+        try:
+            report = self.engine.install(
+                project_path=project_path,
+                selected_modules=selected_modules,
+                options=options,
+                selected_env=env_name or None,
+                overwrite_conflicts=overwrite_conflicts,
+                run_compile_test=run_compile_test,
+            )
+            return {"ok": True, "report": report.to_dict()}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": str(exc)}
+
+    def run_uninstall(
+        self,
+        project_path: str,
+        module_ids: list[str],
+        force_modified: bool = False,
+    ) -> dict[str, Any]:
+        try:
+            report = self.engine.uninstall(
+                project_path=project_path,
+                module_ids=module_ids,
+                force_modified=force_modified,
+            )
+            return {"ok": True, "report": report.to_dict()}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": str(exc)}
+
+    def restore_project_backup(self, project_path: str, backup_id: str) -> dict[str, Any]:
+        try:
+            rec = restore_backup(project_path, backup_id)
+            return {"ok": True, "restored": rec.to_dict()}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": str(exc)}
+
+
+def launch_gui(initial_project: str | None = None) -> None:
+    """Start the PyWebView desktop window."""
+    try:
+        import webview  # type: ignore
+    except ImportError as exc:
+        raise RuntimeError(
+            "pywebview is required to run the desktop GUI. Install it with: pip install pywebview"
+        ) from exc
+
+    web_dir = Path(__file__).resolve().parent / "web"
+    index_html = (web_dir / "index.html").resolve()
+    api = DesktopApi(initial_project=initial_project)
+
+    window = webview.create_window(
+        title=f"{__app_name__} v{__version__}",
+        url=index_html.as_uri(),
+        js_api=api,
+        width=1220,
+        height=820,
+        min_size=(940, 640),
+    )
+    api.attach_window(window)
+    webview.start(debug=False)
+
+
+def main() -> None:
+    launch_gui()
+
+
+if __name__ == "__main__":
+    main()

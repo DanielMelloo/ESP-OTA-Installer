@@ -1,0 +1,67 @@
+{
+  "id": "eufi-core",
+  "name": "EUFI Core Framework",
+  "version": "1.0.0",
+  "description": "Modular firmware kernel (begin/loop lifecycle), versioned NVS storage, and HTTP/JSON router.",
+  "category": "core",
+  "trust_level": "official",
+  "author": "EUFI Project",
+  "required": true,
+  "compatibility": {
+    "platforms": ["espressif32"],
+    "frameworks": ["arduino"],
+    "boards": ["esp32*"],
+    "min_flash_mb": 4,
+    "notes": "Requires ESP32 Arduino core with Preferences and WebServer."
+  },
+  "dependencies": {
+    "modules": [],
+    "pio_lib_deps": [
+      "bblanchon/ArduinoJson@^7.2.0"
+    ],
+    "build_flags": []
+  },
+  "files": [
+    {"source": "src/EufiModule.h", "target": "lib/eufi/EufiModule.h", "kind": "code"},
+    {"source": "src/EufiStorage.h", "target": "lib/eufi/EufiStorage.h", "kind": "code"},
+    {"source": "src/EufiStorage.cpp", "target": "lib/eufi/EufiStorage.cpp", "kind": "code"},
+    {"source": "src/EufiHttpServer.h", "target": "lib/eufi/EufiHttpServer.h", "kind": "code"},
+    {"source": "src/EufiHttpServer.cpp", "target": "lib/eufi/EufiHttpServer.cpp", "kind": "code"},
+    {"source": "src/EufiCore.h", "target": "lib/eufi/EufiCore.h", "kind": "code"},
+    {"source": "src/EufiCore.cpp", "target": "lib/eufi/EufiCore.cpp", "kind": "code"}
+  ],
+  "web": {
+    "has_ui": true,
+    "section_id": "overview",
+    "section_title": "Overview",
+    "api_endpoints": [
+      "GET /api/system/overview",
+      "GET /api/dashboard/sections",
+      "POST /api/system/reboot"
+    ]
+  },
+  "options": [
+    {
+      "key": "http_port",
+      "label": "HTTP Server Port",
+      "type": "int",
+      "default": 80,
+      "min": 1,
+      "max": 65535,
+      "description": "TCP port for the embedded REST API and Web Dashboard."
+    },
+    {
+      "key": "device_prefix",
+      "label": "Default Hostname / AP Prefix",
+      "type": "string",
+      "default": "eufi",
+      "description": "Prefix combined with unique ESP32 chip ID for hostname and setup AP."
+    }
+  ],
+  "cpp": {
+    "header": "EufiCore.h",
+    "class": "EufiKernel",
+    "instance": "",
+    "define": "EUFI_MODULE_CORE"
+  }
+}

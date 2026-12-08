@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ESP32 EUFI Control Panel</title>
+  <link rel="stylesheet" href="/app.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="dot" id="statusDot"></span>
+      <div>
+        <div class="brand-title" id="deviceTitle">ESP32 EUFI</div>
+        <div class="brand-sub" id="deviceSub">Universal Framework Dashboard</div>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <span class="pill" id="authBadge">Checking...</span>
+      <button class="btn btn-ghost" id="btnAuthAction" style="display:none">Sign In</button>
+    </div>
+  </header>
+
+  <div class="shell">
+    <nav class="sidebar" id="navTabs" aria-label="Dashboard sections"></nav>
+    <main class="content">
+      <div id="bannerArea"></div>
+      <section id="viewContainer"></section>
+    </main>
+  </div>
+
+  <div class="modal-backdrop" id="authModal" style="display:none">
+    <div class="modal">
+      <h2 id="authModalTitle">Sign In</h2>
+      <p id="authModalDesc" class="muted"></p>
+      <form id="authForm">
+        <label class="field">
+          <span>Admin Password</span>
+          <input type="password" id="authPassword" minlength="8" required autocomplete="current-password" />
+        </label>
+        <label class="field" id="authConfirmWrap" style="display:none">
+          <span>Confirm Password</span>
+          <input type="password" id="authPasswordConfirm" minlength="8" autocomplete="new-password" />
+        </label>
+        <div class="err-text" id="authError"></div>
+        <div class="row-end">
+          <button type="button" class="btn btn-ghost" id="btnAuthCancel">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="btnAuthSubmit">Continue</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
