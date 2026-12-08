@@ -19,34 +19,90 @@ def strip_eufi_from_source(source_text: str) -> str:
     return "".join(kept)
 
 
+def _strip_comments_keep_offsets(text: str) -> str:
+    """Replace // and /* */ comments with spaces while preserving exact character offsets & newlines."""
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    in_single = False
+    in_double = False
+    in_line_comment = False
+    in_block_comment = False
+
+    while i < n:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+
+        if in_line_comment:
+            if ch in ("\r", "\n"):
+                in_line_comment = False
+                out.append(ch)
+            else:
+                out.append(" ")
+        elif in_block_comment:
+            if ch == "*" and nxt == "/":
+                in_block_comment = False
+                out.append("  ")
+                i += 1
+            elif ch in ("\r", "\n"):
+                out.append(ch)
+            else:
+                out.append(" ")
+        elif in_single:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                i += 1
+                out.append(text[i])
+            elif ch == "'":
+                in_single = False
+        elif in_double:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                i += 1
+                out.append(text[i])
+            elif ch == '"':
+                in_double = False
+        else:
+            if ch == "/" and nxt == "/":
+                in_line_comment = True
+                out.append("  ")
+                i += 1
+            elif ch == "/" and nxt == "*":
+                in_block_comment = True
+                out.append("  ")
+                i += 1
+            elif ch == "'":
+                in_single = True
+                out.append(ch)
+            elif ch == '"':
+                in_double = True
+                out.append(ch)
+            else:
+                out.append(ch)
+        i += 1
+
+    return "".join(out)
+
+
 def _find_function_span(text: str, func_name: str) -> tuple[int, int] | None:
     """Find (open_brace_index, close_brace_index) for `void <func_name>(...) { ... }`."""
+    clean = _strip_comments_keep_offsets(text)
     pattern = re.compile(
         rf"\bvoid\s+{re.escape(func_name)}\s*\(\s*(?:void)?\s*\)\s*\{{",
         re.MULTILINE,
     )
-    match = pattern.search(text)
+    match = pattern.search(clean)
     if not match:
         return None
     open_brace = match.end() - 1
     depth = 0
     in_single = False
     in_double = False
-    in_line_comment = False
-    in_block_comment = False
     i = open_brace
-    n = len(text)
+    n = len(clean)
     while i < n:
-        ch = text[i]
-        nxt = text[i + 1] if i + 1 < n else ""
-        if in_line_comment:
-            if ch == "\n":
-                in_line_comment = False
-        elif in_block_comment:
-            if ch == "*" and nxt == "/":
-                in_block_comment = False
-                i += 1
-        elif in_single:
+        ch = clean[i]
+        if in_single:
             if ch == "\\" and i + 1 < n:
                 i += 1
             elif ch == "'":
@@ -57,13 +113,7 @@ def _find_function_span(text: str, func_name: str) -> tuple[int, int] | None:
             elif ch == '"':
                 in_double = False
         else:
-            if ch == "/" and nxt == "/":
-                in_line_comment = True
-                i += 1
-            elif ch == "/" and nxt == "*":
-                in_block_comment = True
-                i += 1
-            elif ch == "'":
+            if ch == "'":
                 in_single = True
             elif ch == '"':
                 in_double = True
@@ -93,17 +143,23 @@ def _detect_indent(body: str) -> str:
 def inject_eufi_into_source(source_text: str) -> tuple[str, list[str]]:
     """Non-destructively insert #include <EufiFramework.h>, eufi.begin(), and eufi.loop().
 
-    Idempotent: if calls/includes already exist (managed or user-written), no duplicates are added.
+    Comment-aware and idempotent: ignores commented-out examples like `// #include <EufiFramework.h>`,
+    and never adds duplicate real directives/calls.
     Returns (updated_text, warnings).
     """
     nl = _detect_newline(source_text)
     text = source_text
     warnings: list[str] = []
 
-    # 1. Inject #include <EufiFramework.h> if not already present
-    if not re.search(r'#include\s*[<"]EufiFramework\.h[>"]', text):
+    # 1. Inject #include <EufiFramework.h> if not already actively included (ignoring comments)
+    clean_text = _strip_comments_keep_offsets(text)
+    if not re.search(r'^[ \t]*#include\s*[<"]EufiFramework\.h[>"]', clean_text, re.MULTILINE):
         inc_line = f"#include <EufiFramework.h> {SOURCE_MANAGED_TAG}{nl}"
-        arduino_inc = re.search(r'^[ \t]*#include\s*[<"]Arduino\.h[>"][^\r\n]*\r?\n?', text, re.MULTILINE)
+        arduino_inc = re.search(
+            r'^[ \t]*#include\s*[<"]Arduino\.h[>"][^\r\n]*\r?\n?',
+            clean_text,
+            re.MULTILINE,
+        )
         if arduino_inc:
             pos = arduino_inc.end()
             if pos > 0 and text[pos - 1] != "\n":
@@ -112,7 +168,7 @@ def inject_eufi_into_source(source_text: str) -> tuple[str, list[str]]:
         else:
             text = inc_line + text
 
-    # 2. Inject eufi.begin(); inside setup() if not already present
+    # 2. Inject eufi.begin(); inside setup() if not already actively called
     setup_span = _find_function_span(text, "setup")
     if setup_span is None:
         warnings.append(
@@ -121,11 +177,11 @@ def inject_eufi_into_source(source_text: str) -> tuple[str, list[str]]:
     else:
         s_open, s_close = setup_span
         setup_body = text[s_open + 1 : s_close]
-        if not re.search(r"\beufi\s*\.\s*begin\s*\(", setup_body):
+        clean_setup_body = _strip_comments_keep_offsets(setup_body)
+        if not re.search(r"\beufi\s*\.\s*begin\s*\(", clean_setup_body):
             indent = _detect_indent(setup_body)
             begin_stmt = f"{indent}eufi.begin(); {SOURCE_MANAGED_TAG}"
             if "\n" not in setup_body:
-                # Single-line setup() {} -> expand cleanly without erasing inline user body
                 inner = setup_body.strip()
                 if inner:
                     replacement = f"{nl}{indent}{inner}{nl}{begin_stmt}{nl}"
@@ -133,19 +189,21 @@ def inject_eufi_into_source(source_text: str) -> tuple[str, list[str]]:
                     replacement = f"{nl}{begin_stmt}{nl}"
                 text = text[: s_open + 1] + replacement + text[s_close:]
             else:
-                # Prefer placing right after Serial.begin(...) if present, else right before closing brace
-                serial_match = re.search(r"^[^\r\n]*Serial\.begin\s*\([^\r\n]*\r?\n?", setup_body, re.MULTILINE)
+                serial_match = re.search(
+                    r"^[^\r\n]*Serial\.begin\s*\([^\r\n]*\r?\n?",
+                    clean_setup_body,
+                    re.MULTILINE,
+                )
                 if serial_match:
                     ins = s_open + 1 + serial_match.end()
                     prefix = "" if text[ins - 1] == "\n" else nl
                     text = text[:ins] + prefix + begin_stmt + nl + text[ins:]
                 else:
-                    # Insert right before closing brace line
                     line_start = text.rfind("\n", s_open, s_close)
                     ins = line_start + 1 if line_start != -1 else s_close
                     text = text[:ins] + begin_stmt + nl + text[ins:]
 
-    # 3. Inject eufi.loop(); inside loop() if not already present
+    # 3. Inject eufi.loop(); inside loop() if not already actively called
     loop_span = _find_function_span(text, "loop")
     if loop_span is None:
         warnings.append(
@@ -154,7 +212,8 @@ def inject_eufi_into_source(source_text: str) -> tuple[str, list[str]]:
     else:
         l_open, l_close = loop_span
         loop_body = text[l_open + 1 : l_close]
-        if not re.search(r"\beufi\s*\.\s*loop\s*\(", loop_body):
+        clean_loop_body = _strip_comments_keep_offsets(loop_body)
+        if not re.search(r"\beufi\s*\.\s*loop\s*\(", clean_loop_body):
             indent = _detect_indent(loop_body)
             loop_stmt = f"{indent}eufi.loop(); {SOURCE_MANAGED_TAG}"
             if "\n" not in loop_body:

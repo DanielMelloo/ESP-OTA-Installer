@@ -47,6 +47,29 @@ def test_source_patcher_injects_without_overwriting_user_code() -> None:
     assert restored == original
 
 
+def test_source_patcher_ignores_commented_out_include_and_calls() -> None:
+    """Regression: comments mentioning #include <EufiFramework.h> must NOT suppress real injection."""
+    with_comments = (
+        "#include <Arduino.h>\n"
+        "// Example comment:\n"
+        "//   #include <EufiFramework.h>\n"
+        "//   eufi.begin(); eufi.loop();\n\n"
+        "void setup() {\n"
+        "    Serial.begin(115200);\n"
+        "    // eufi.begin();\n"
+        "}\n\n"
+        "void loop() {\n"
+        "    /* eufi.loop(); */\n"
+        "}\n"
+    )
+    patched, warnings = inject_eufi_into_source(with_comments)
+    assert warnings == []
+    assert f"#include <EufiFramework.h> {SOURCE_MANAGED_TAG}" in patched
+    assert f"    eufi.begin(); {SOURCE_MANAGED_TAG}" in patched
+    assert f"    eufi.loop(); {SOURCE_MANAGED_TAG}" in patched
+    assert strip_eufi_from_source(patched) == with_comments
+
+
 def test_source_patcher_handles_missing_setup_gracefully() -> None:
     odd_code = "#include <Arduino.h>\nint helper() { return 42; }\n"
     patched, warnings = inject_eufi_into_source(odd_code)
