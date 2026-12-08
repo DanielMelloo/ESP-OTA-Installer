@@ -1,6 +1,11 @@
 """Tests for non-destructive main.cpp auto-injection and serial device manager."""
 
-from installer.core.device_manager import SerialMonitorSession, StreamingPioRunner, list_serial_devices
+from installer.core.device_manager import (
+    SerialMonitorSession,
+    StreamingPioRunner,
+    diagnose_hardware_error,
+    list_serial_devices,
+)
 from installer.core.source_patcher import (
     SOURCE_MANAGED_TAG,
     inject_eufi_into_source,
@@ -97,3 +102,25 @@ def test_device_manager_and_desktop_api_device_endpoints() -> None:
     res = api.list_devices()
     assert res["ok"] is True
     assert isinstance(res["devices"], list)
+
+
+def test_hardware_error_advisor_identifies_common_esp_and_serial_failures() -> None:
+    cases = [
+        (
+            "PermissionError(13, 'Um dispositivo conectado ao sistema não está funcionando.', None, 31)",
+            "SERIAL_DRIVER_ERR_31",
+        ),
+        ("A fatal error occurred: Failed to set baud rate 115200.", "SERIAL_DRIVER_ERR_31"),
+        ("could not open port 'COM15': PermissionError(13, 'Acesso negado.', None, 5)", "SERIAL_PORT_BUSY"),
+        ("FileNotFoundError(2, 'O sistema não pode encontrar o arquivo especificado.', None, 2)", "SERIAL_PORT_NOT_FOUND"),
+        ("A fatal error occurred: Failed to connect to ESP32: Timed out waiting for packet header", "ESP_BOOTLOADER_TIMEOUT"),
+        ("Invalid head of packet (0x46): Possible serial noise or corruption.", "SERIAL_TRANSFER_INSTABILITY"),
+        ("A fatal error occurred: This chip is ESP32-S3 not ESP32. Wrong --chip argument?", "ESP_WRONG_CHIP"),
+        ("Sketch too big; see https://support.arduino.cc", "FLASH_PARTITION_OVERFLOW"),
+        ("PlatformIO CLI not found.", "PIO_CLI_MISSING"),
+    ]
+    for raw_err, expected_code in cases:
+        advice = diagnose_hardware_error(raw_err, port="COM15")
+        assert advice is not None, f"Expected advice for: {raw_err}"
+        assert advice["code"] == expected_code
+        assert len(advice["steps"]) >= 2

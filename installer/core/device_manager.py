@@ -23,6 +23,155 @@ IPV4_RE = re.compile(r"\b(?:(?:10|172\.(?:1[6-9]|2\d|3[01])|192\.168)\.\d{1,3}\.
 AP_SSID_RE = re.compile(r"\[EUFI\]\[AP\].*?SSID='([^']+)'")
 
 
+def diagnose_hardware_error(raw_text: str, port: str = "") -> dict[str, Any] | None:
+    """Translate raw Windows/pyserial/esptool/PlatformIO errors into actionable guidance."""
+    text = raw_text or ""
+    low = text.lower()
+    port_label = port or "COM selecionada"
+
+    if (
+        "winerror 31" in low
+        or ", 31)" in low
+        or "failed to set baud rate" in low
+        or "não está funcionando" in low
+        or "not functioning" in low
+        or "error_gen_failure" in low
+    ):
+        return {
+            "code": "SERIAL_DRIVER_ERR_31",
+            "severity": "error",
+            "title": f"Falha no driver USB / chip serial na {port_label} (WinError 31)",
+            "cause": "O driver USB-Serial do Windows falhou ao configurar a porta (SetCommState / baud rate). Muito comum em placas CH9102/CH343 no Windows 11 por queda de energia USB, hub passivo, cabo instável ou travamento do driver WCH.",
+            "steps": [
+                "Desplugue o ESP32 da USB, aguarde 3 segundos e reconecte direto em outra porta USB da placa-mãe (evite hubs e teste outro cabo USB de dados).",
+                "Clique em 'Atualizar Portas' e tente gravar com Velocidade Upload em 115200.",
+                "Se persistir: abra o Gerenciador de Dispositivos -> Portas (COM e LPT) -> Desinstale o dispositivo CH9102/CH343 (marcando remover driver), desplugue a placa, instale o driver oficial WCH CH343SER e reconecte.",
+            ],
+        }
+
+    if (
+        "acesso negado" in low
+        or "access is denied" in low
+        or "winerror 5" in low
+        or ", 5)" in low
+        or "resource busy" in low
+        or "port is already open" in low
+    ):
+        return {
+            "code": "SERIAL_PORT_BUSY",
+            "severity": "error",
+            "title": f"Porta {port_label} ocupada por outro programa (Acesso Negado)",
+            "cause": "No Windows, apenas um aplicativo pode manter uma porta serial aberta por vez.",
+            "steps": [
+                "Feche qualquer outro Monitor Serial aberto (Arduino IDE, VS Code / PlatformIO, PuTTY, TeraTerm ou outra instância do EUFI).",
+                "Clique em 'Atualizar Portas' e tente conectar ou gravar novamente.",
+            ],
+        }
+
+    if (
+        "filenotfounderror" in low
+        or "winerror 2" in low
+        or ", 2)" in low
+        or "não pode encontrar o arquivo" in low
+        or "cannot find the file" in low
+        or "could not open port" in low and "no such file" in low
+    ):
+        return {
+            "code": "SERIAL_PORT_NOT_FOUND",
+            "severity": "error",
+            "title": f"Porta {port_label} desconectada ou inexistente",
+            "cause": "O ESP32 foi desconectado, o cabo USB deu mau contato ou o Windows atribuiu outro número de porta COM após o reset.",
+            "steps": [
+                "Verifique se o cabo USB está firme e é um cabo de dados (não apenas carregamento).",
+                "Clique em 'Atualizar Portas' e selecione a nova porta COM detectada.",
+            ],
+        }
+
+    if (
+        "failed to connect to esp" in low
+        or "timed out waiting for packet header" in low
+        or "wrong boot mode detected" in low
+        or "no serial data received" in low
+    ):
+        return {
+            "code": "ESP_BOOTLOADER_TIMEOUT",
+            "severity": "warning",
+            "title": "ESP32 não entrou em modo Bootloader para gravação",
+            "cause": "O circuito de auto-reset (DTR/RTS) não conseguiu colocar o chip em modo de download automaticamente.",
+            "steps": [
+                "Segure o botão BOOT (ou FLASH) no ESP32.",
+                "Dê um toque rápido no botão EN / RST mantendo o BOOT pressionado, depois solte o BOOT.",
+                "Clique imediatamente em 'Compilar & Subir pro ESP' (se necessário, mantenha BOOT pressionado até aparecer 'Writing at 0x...').",
+                "Desconecte periféricos ligados nos pinos GPIO 0 ou GPIO 12 durante a gravação.",
+            ],
+        }
+
+    if (
+        "invalid head of packet" in low
+        or "md5 of file does not match" in low
+        or "write timeout" in low
+        or "clearcommerror" in low
+        or "serial exception" in low
+    ):
+        return {
+            "code": "SERIAL_TRANSFER_INSTABILITY",
+            "severity": "warning",
+            "title": "Instabilidade ou queda de pacotes na transferência USB",
+            "cause": "A comunicação serial perdeu sincronismo durante o envio do firmware.",
+            "steps": [
+                "Reduza a 'Velocidade Upload' para 115200 no seletor acima.",
+                "Use um cabo USB mais curto/de melhor qualidade conectado direto ao computador.",
+            ],
+        }
+
+    if (
+        "this chip is esp32" in low
+        or "wrong chip argument" in low
+        or "chip stopped responding" in low
+    ):
+        return {
+            "code": "ESP_WRONG_CHIP",
+            "severity": "error",
+            "title": "Chip ESP conectado diferente da placa configurada no projeto",
+            "cause": "O arquivo platformio.ini está configurado para uma família ESP32 diferente do hardware conectado na porta USB.",
+            "steps": [
+                "Confira o modelo exato gravado no módulo (ESP32, ESP32-S3, ESP32-C3, ESP32-S2).",
+                "Ajuste a opção `board = ...` no platformio.ini para corresponder à placa física e recompile.",
+            ],
+        }
+
+    if (
+        "sketch too big" in low
+        or "not enough space" in low
+        or "exceeds available space" in low
+        or "overflowed by" in low
+    ):
+        return {
+            "code": "FLASH_PARTITION_OVERFLOW",
+            "severity": "error",
+            "title": "Firmware excede o espaço da partição de Flash",
+            "cause": "O tamanho do firmware ultrapassou o limite da tabela de partições atual (default.csv permite ~1,25 MB por slot OTA).",
+            "steps": [
+                "No platformio.ini, configure `board_build.partitions = min_spiffs.csv` (aumenta cada slot OTA para ~1,9 MB).",
+                "Se não precisar de todos os módulos, desinstale os não utilizados na aba Catálogo de Módulos.",
+            ],
+        }
+
+    if "platformio cli not found" in low or "pio" in low and "not recognized" in low:
+        return {
+            "code": "PIO_CLI_MISSING",
+            "severity": "error",
+            "title": "PlatformIO CLI não encontrado no sistema",
+            "cause": "Não foi possível localizar o executável `pio` no PATH nem na pasta padrão do PlatformIO.",
+            "steps": [
+                "Instale o PlatformIO Core (`pip install platformio`) ou a extensão PlatformIO IDE no VS Code.",
+                "Reinicie o aplicativo após concluir a instalação.",
+            ],
+        }
+
+    return None
+
+
 def list_serial_devices() -> list[dict[str, Any]]:
     """List connected serial/COM devices, tagging likely ESP32 USB-UART adapters."""
     devices: list[dict[str, Any]] = []
@@ -88,6 +237,8 @@ class StreamingPioRunner:
         self._action = ""
         self._command = ""
         self._returncode: int | None = None
+        self._port = ""
+        self._advice: dict[str, Any] | None = None
         self._lines: deque[tuple[int, str]] = deque(maxlen=2500)
         self._seq = 0
 
@@ -112,9 +263,11 @@ class StreamingPioRunner:
         """Start `compile`, `upload`, or `uploadfs` in a background thread."""
         pio = find_pio_executable()
         if not pio:
+            msg = "PlatformIO CLI not found. Install PlatformIO Core to compile or flash."
             return {
                 "ok": False,
-                "error": "PlatformIO CLI not found. Install PlatformIO Core to compile or flash.",
+                "error": msg,
+                "advice": diagnose_hardware_error(msg),
             }
 
         with self._lock:
@@ -142,6 +295,8 @@ class StreamingPioRunner:
             self._seq = 0
             self._running = True
             self._action = action
+            self._port = port or ""
+            self._advice = None
             self._command = " ".join(cmd)
             self._returncode = None
 
@@ -172,6 +327,12 @@ class StreamingPioRunner:
                     self._append(line)
                 rc = proc.wait()
                 with self._lock:
+                    full_log = "\n".join(txt for _, txt in self._lines)
+                    self._advice = (
+                        diagnose_hardware_error(full_log, port=self._port)
+                        if rc != 0
+                        else None
+                    )
                     self._returncode = rc
                     self._running = False
                     self._proc = None
@@ -181,6 +342,7 @@ class StreamingPioRunner:
             except Exception as exc:  # noqa: BLE001
                 self._append(f"[EUFI] Execution error: {exc}")
                 with self._lock:
+                    self._advice = diagnose_hardware_error(str(exc), port=self._port)
                     self._returncode = -1
                     self._running = False
                     self._proc = None
@@ -206,6 +368,7 @@ class StreamingPioRunner:
                 "action": self._action,
                 "command": self._command,
                 "returncode": self._returncode,
+                "advice": self._advice,
                 "seq": self._seq,
                 "lines": new_lines,
             }
@@ -226,6 +389,7 @@ class SerialMonitorSession:
         self._detected_ips: list[str] = []
         self._detected_ap_ssid = ""
         self._last_error = ""
+        self._last_advice: dict[str, Any] | None = None
 
     def is_connected(self) -> bool:
         with self._lock:
@@ -262,15 +426,19 @@ class SerialMonitorSession:
             ser.rts = False
             ser.open()
         except Exception as exc:  # noqa: BLE001
+            err_msg = f"Failed to open {port}: {exc}"
+            advice = diagnose_hardware_error(err_msg, port=port)
             with self._lock:
-                self._last_error = str(exc)
-            return {"ok": False, "error": f"Failed to open {port}: {exc}"}
+                self._last_error = err_msg
+                self._last_advice = advice
+            return {"ok": False, "error": err_msg, "advice": advice}
 
         with self._lock:
             self._serial = ser
             self._port = port
             self._baudrate = int(baudrate)
             self._last_error = ""
+            self._last_advice = None
             self._stop_event.clear()
 
         self._append(f"[Monitor] Connected to {port} @ {baudrate} baud")
@@ -291,9 +459,11 @@ class SerialMonitorSession:
                         self._append(line)
                 except Exception as exc:  # noqa: BLE001
                     if not self._stop_event.is_set():
-                        self._append(f"[Monitor] Disconnected: {exc}")
+                        err_msg = f"[Monitor] Disconnected: {exc}"
+                        self._append(err_msg)
                         with self._lock:
                             self._last_error = str(exc)
+                            self._last_advice = diagnose_hardware_error(str(exc), port=port)
                     break
             try:
                 if ser.is_open:
@@ -374,4 +544,5 @@ class SerialMonitorSession:
                 "detected_ips": list(self._detected_ips),
                 "detected_ap_ssid": self._detected_ap_ssid,
                 "last_error": self._last_error,
+                "advice": self._last_advice,
             }

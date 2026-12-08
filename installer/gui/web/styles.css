@@ -418,3 +418,40 @@ pre, code, input, textarea, .terminal, .code-block, .diag-item, .meta-item, .toa
   color: #86efac;
   border-color: rgba(34, 197, 94, 0.55);
 }
+
+.advice-card {
+  background: rgba(239, 68, 68, 0.12);
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  border-left: 4px solid var(--err);
+  border-radius: var(--radius);
+  padding: 14px 16px;
+  margin-bottom: 14px;
+}
+.advice-card.warning {
+  background: rgba(245, 158, 11, 0.12);
+  border-color: rgba(245, 158, 11, 0.45);
+  border-left-color: var(--warn);
+}
+.advice-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+.advice-title {
+  font-weight: 700;
+  font-size: 0.96rem;
+}
+.advice-steps {
+  margin: 8px 0 6px;
+  padding-left: 20px;
+  font-size: 0.86rem;
+  line-height: 1.5;
+}
+.advice-raw {
+  margin-top: 6px;
+  font-size: 0.78rem;
+  color: var(--muted);
+  word-break: break-word;
+}

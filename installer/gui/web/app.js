@@ -569,6 +569,51 @@
     };
   }
 
+  function showDeviceAdvice(advice, rawError = "") {
+    const box = $("deviceErrorAdvice");
+    if (!advice && !rawError) {
+      box.style.display = "none";
+      box.innerHTML = "";
+      return;
+    }
+    const sev = advice?.severity === "warning" ? "warning" : "error";
+    const title = advice?.title || "Erro na comunicação com o dispositivo";
+    const cause = advice?.cause || "";
+    const steps = advice?.steps || [];
+    box.className = `advice-card ${sev}`;
+    box.style.display = "block";
+    box.innerHTML = `
+      <div class="advice-head">
+        <div>
+          <div class="advice-title">${esc(title)}</div>
+          ${cause ? `<div class="muted" style="margin-top:2px">${esc(cause)}</div>` : ""}
+        </div>
+        <div class="row">
+          <button type="button" class="btn btn-secondary" style="padding:4px 10px;font-size:0.78rem" id="btnCopyAdvice">Copiar Diagnóstico</button>
+          <button type="button" class="btn btn-ghost" style="padding:4px 8px;font-size:0.78rem" id="btnCloseAdvice">Fechar</button>
+        </div>
+      </div>
+      ${
+        steps.length
+          ? `<ol class="advice-steps">${steps.map((s) => `<li>${esc(s)}</li>`).join("")}</ol>`
+          : ""
+      }
+      ${rawError ? `<div class="advice-raw"><strong>Detalhe técnico:</strong> <code>${esc(rawError)}</code></div>` : ""}
+    `;
+    $("btnCloseAdvice").onclick = () => showDeviceAdvice(null, "");
+    $("btnCopyAdvice").onclick = () => {
+      const full = [
+        title,
+        cause,
+        ...steps.map((s, i) => `${i + 1}. ${s}`),
+        rawError ? `Detalhe técnico: ${rawError}` : "",
+      ]
+        .filter(Boolean)
+        .join("\n");
+      copyText(full, $("btnCopyAdvice"));
+    };
+  }
+
   async function startPio(action) {
     if (!state.projectPath) {
       toast("Selecione e analise um projeto antes de compilar ou gravar.", "warn");
@@ -583,6 +628,7 @@
     const speed = speedVal ? Number(speedVal) : null;
     const consoleEl = $("pioConsole");
     consoleEl.textContent = "";
+    showDeviceAdvice(null, "");
     state.pioSeq = 0;
     state.pioLastAction = action;
 
@@ -595,6 +641,7 @@
     );
     if (!res.ok) {
       toast(res.error, "err");
+      showDeviceAdvice(res.advice, res.error);
       consoleEl.textContent = `ERRO: ${res.error}`;
       return;
     }
@@ -639,6 +686,12 @@
           : `${res.action.toUpperCase()} falhou (código ${res.returncode}).`,
         ok ? "ok" : "err"
       );
+      if (!ok) {
+        const lastLines = ($("pioConsole").textContent || "").split("\n").slice(-4).join(" | ");
+        showDeviceAdvice(res.advice, res.advice ? "" : lastLines);
+      } else {
+        showDeviceAdvice(null, "");
+      }
       if (
         ok &&
         state.pioLastAction === "upload" &&
@@ -656,9 +709,11 @@
       return;
     }
     const baud = Number($("baudSelect").value) || 115200;
+    showDeviceAdvice(null, "");
     const res = await api().serial_connect(state.selectedPort, baud);
     if (!res.ok) {
       toast(res.error, "err");
+      showDeviceAdvice(res.advice, res.error);
       return;
     }
     state.serialConnected = true;
@@ -696,6 +751,9 @@
     if (res.connected !== state.serialConnected) {
       state.serialConnected = res.connected;
       updateSerialUi(res.connected, res.port, res.baudrate);
+      if (!res.connected && (res.advice || res.last_error)) {
+        showDeviceAdvice(res.advice, res.last_error);
+      }
     }
     if (res.lines && res.lines.length) {
       const el = $("serialConsole");
