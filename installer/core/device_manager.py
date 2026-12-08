@@ -12,7 +12,7 @@ from collections import deque
 from pathlib import Path
 from typing import Any
 
-from installer.core.platformio_runner import find_pio_executable
+from installer.core.platformio_runner import clean_subprocess_env, find_pio_executable
 from installer.core.security_audit import redact_text
 
 ESP_HINT_RE = re.compile(
@@ -154,6 +154,19 @@ def diagnose_hardware_error(raw_text: str, port: str = "") -> dict[str, Any] | N
             "steps": [
                 "No platformio.ini, configure `board_build.partitions = min_spiffs.csv` (aumenta cada slot OTA para ~1,9 MB).",
                 "Se não precisar de todos os módulos, desinstale os não utilizados na aba Catálogo de Módulos.",
+            ],
+        }
+
+    if "failed to install python dependencies" in low or "no module named 'certifi'" in low:
+        return {
+            "code": "PIO_PENV_DEPS_ERROR",
+            "severity": "error",
+            "title": "Falha ao instalar dependências Python no ambiente PlatformIO (penv)",
+            "cause": "O ambiente interno do PlatformIO (`~/.platformio/penv`) falhou ao instalar pacotes Python exigidos pela plataforma ESP32.",
+            "steps": [
+                "Verifique sua conexão com a internet e tente compilar novamente.",
+                "Se persistir, repare o penv executando no PowerShell: `& \"$env:USERPROFILE\\.platformio\\penv\\Scripts\\python.exe\" -m pip install --upgrade certifi charset-normalizer requests`.",
+                "Como alternativa, desmarque 'Instalar/Atualizar SDK p/ Arduino 3.x (NAT)' ou use uma versão estável anterior do pioarduino.",
             ],
         }
 
@@ -304,8 +317,7 @@ class StreamingPioRunner:
 
         def _worker() -> None:
             try:
-                env = os.environ.copy()
-                env["PYTHONUNBUFFERED"] = "1"
+                env = clean_subprocess_env()
                 popen_kwargs: dict[str, Any] = {}
                 if os.name == "nt" and hasattr(subprocess, "CREATE_NO_WINDOW"):
                     popen_kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW

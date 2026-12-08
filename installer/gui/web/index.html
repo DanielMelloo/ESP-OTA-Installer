@@ -18,7 +18,7 @@
     <div class="project-bar">
       <div class="input-with-copy">
         <input type="text" id="projectPathInput" placeholder="Selecione a pasta de um projeto PlatformIO ESP32..." />
-        <button class="btn-copy-inline" id="btnCopyProjectPath" type="button" title="Copiar caminho do projeto">Copiar</button>
+        <button class="btn btn-secondary btn-copy-bar" id="btnCopyProjectPath" type="button" title="Copiar caminho do projeto">Copiar</button>
       </div>
       <button class="btn btn-secondary" id="btnBrowse">Escolher Pasta</button>
       <button class="btn btn-ghost" id="btnLoadSample" title="Carregar projeto de exemplo incluído">Exemplo</button>
@@ -227,7 +227,10 @@
           </div>
 
           <div class="copyable-box">
-            <button class="btn-copy-float" id="btnCopyPioConsole" type="button" title="Copiar log do PlatformIO">Copiar</button>
+            <div class="box-toolbar">
+              <span class="box-label">Saída do PlatformIO (Compilação / Upload)</span>
+              <button class="btn-copy-top" id="btnCopyPioConsole" type="button" title="Copiar log do PlatformIO">Copiar</button>
+            </div>
             <pre class="terminal" id="pioConsole">Pronto para compilar ou gravar no ESP32.</pre>
           </div>
         </div>
@@ -266,15 +269,16 @@
           </div>
 
           <div class="copyable-box">
-            <button class="btn-copy-float" id="btnCopySerialConsole" type="button" title="Copiar log do Monitor Serial">Copiar</button>
+            <div class="box-toolbar">
+              <span class="box-label">Log do Monitor Serial</span>
+              <button class="btn-copy-top" id="btnCopySerialConsole" type="button" title="Copiar log do Monitor Serial">Copiar</button>
+            </div>
             <pre class="terminal terminal-serial" id="serialConsole">Monitor serial desconectado.</pre>
           </div>
 
           <form id="serialSendForm" class="serial-send-row">
-            <div class="input-with-copy">
-              <input type="text" id="serialSendInput" placeholder="Enviar comando via serial (Enter)..." />
-              <button class="btn-copy-inline" id="btnCopySerialInput" type="button" title="Copiar comando digitado">Copiar</button>
-            </div>
+            <input type="text" id="serialSendInput" placeholder="Enviar comando via serial (Enter)..." />
+            <button class="btn btn-ghost" id="btnCopySerialInput" type="button" title="Copiar comando digitado">Copiar</button>
             <button type="submit" class="btn btn-secondary">Enviar</button>
           </form>
         </div>

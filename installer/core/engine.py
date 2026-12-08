@@ -29,7 +29,7 @@ MANAGED_END = "; <<< EUFI MANAGED END"
 MANAGED_INLINE_TAG = "; [eufi-managed]"
 PLATFORM_BACKUP_PREFIX = "; [eufi-backup-platform] "
 PIOARDUINO_PLATFORM_URL = (
-    "https://github.com/pioarduino/platform-espressif32/releases/download/stable/platform-espressif32.zip"
+    "https://github.com/pioarduino/platform-espressif32/releases/download/53.03.13/platform-espressif32.zip"
 )
 
 

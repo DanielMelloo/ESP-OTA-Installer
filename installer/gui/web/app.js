@@ -389,7 +389,7 @@
         </div>
         ${
           a.diff_preview
-            ? `<div class="copyable-box"><button type="button" class="btn-copy-float" data-copy-diff="${idx}">Copiar</button><pre class="code-block" id="diffBox-${idx}">${esc(a.diff_preview)}</pre></div>`
+            ? `<div class="copyable-box"><div class="box-toolbar"><span class="box-label">Diff: ${esc(a.path)}</span><button type="button" class="btn-copy-top" data-copy-diff="${idx}">Copiar</button></div><pre class="code-block" id="diffBox-${idx}">${esc(a.diff_preview)}</pre></div>`
             : ""
         }
       </div>`
@@ -468,7 +468,7 @@
       const bt = r.build_test;
       html += `<div class="toast ${bt.success ? "ok" : "warn"}"><strong>Teste de compilação:</strong> ${bt.executed ? (bt.success ? "SUCESSO" : "FALHOU") : esc(bt.reason)}</div>`;
       if (bt.output) {
-        html += `<div class="copyable-box"><button type="button" class="btn-copy-float" id="btnCopyBuildReport">Copiar</button><pre class="code-block" id="buildReportOutput">${esc(bt.output)}</pre></div>`;
+        html += `<div class="copyable-box"><div class="box-toolbar"><span class="box-label">Saída da Compilação de Teste</span><button type="button" class="btn-copy-top" id="btnCopyBuildReport">Copiar</button></div><pre class="code-block" id="buildReportOutput">${esc(bt.output)}</pre></div>`;
       }
     }
     $("reportDetails").innerHTML = html;
