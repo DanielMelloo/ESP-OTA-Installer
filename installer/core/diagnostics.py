@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from installer.core.file_lock import check_file_writable
+from installer.core.partitions import analyze_partitions
 from installer.core.platformio_runner import find_pio_executable
 from installer.models.project import DiagnosticItem, DiagnosticReport, EnvironmentInfo, ProjectInfo
 
@@ -213,27 +214,27 @@ def diagnose_project(project: ProjectInfo) -> DiagnosticReport:
             )
         )
 
-    # 4. OTA partition check
+    # 4. OTA partition check (real CSV parsing + built-in metadata, never blacklist-only)
     if env is not None and capabilities["supported_platform"]:
-        part = env.board_build_partitions.lower()
-        if part in NON_OTA_PARTITIONS:
-            capabilities["ota_supported"] = False
-            items.append(
-                DiagnosticItem(
-                    code="OTA_PARTITION_INCOMPATIBLE",
-                    severity="warning",
-                    category="ota",
-                    title="Partition table disables OTA",
-                    message=f"board_build.partitions is set to '{env.board_build_partitions}', which does not provide dual app OTA partitions.",
-                    recommendation="Switch to 'default.csv' or 'min_spiffs.csv' before installing the OTA Manager module.",
-                )
+        part_analysis = analyze_partitions(
+            Path(project.root_path),
+            env.board_build_partitions,
+            flash_mb=project.detected_flash_mb,
+        )
+        capabilities["ota_supported"] = part_analysis.ota_supported
+        capabilities["ota_partition_status"] = part_analysis.status
+        capabilities["app_partition_kb"] = part_analysis.app_partition_kb
+
+        if part_analysis.status == "compatible":
+            slot_info = (
+                f"{part_analysis.ota_app_slots} slots OTA, {part_analysis.app_partition_kb} KB/slot"
+                if part_analysis.app_partition_kb
+                else f"{part_analysis.ota_app_slots} slots OTA"
             )
-        else:
-            capabilities["ota_supported"] = True
             part_note = (
-                f"Configured partition table '{env.board_build_partitions}'."
-                if part
-                else "Using default ESP32 partition scheme (dual OTA slots available on 4MB+ flash)."
+                f"Tabela '{part_analysis.partition_spec}' ({part_analysis.source}): otadata + {slot_info}."
+                if part_analysis.partition_spec
+                else f"Esquema padrão ({slot_info})."
             )
             items.append(
                 DiagnosticItem(
@@ -242,6 +243,37 @@ def diagnose_project(project: ProjectInfo) -> DiagnosticReport:
                     category="ota",
                     title="OTA partitions compatible",
                     message=part_note,
+                )
+            )
+        elif part_analysis.status == "incompatible":
+            err_code = part_analysis.error_code or "OTA_PARTITION_INCOMPATIBLE"
+            title_map = {
+                "OTA_PARTITION_MALFORMED": "Tabela de partições CSV inválida/malformada",
+                "OTA_PARTITION_OVERLAP": "Sobreposição detectada na tabela de partições",
+                "OTA_PARTITION_INCOMPATIBLE": "Tabela de partições incompatível com OTA",
+            }
+            items.append(
+                DiagnosticItem(
+                    code=err_code,
+                    severity="warning",
+                    category="ota",
+                    title=title_map.get(err_code, "Tabela de partições incompatível com OTA"),
+                    message=" ".join(part_analysis.issues)
+                    or f"board_build.partitions='{env.board_build_partitions}' não fornece otadata + 2 slots OTA.",
+                    recommendation="Use 'default.csv', 'min_spiffs.csv' ou um CSV customizado válido com otadata, ota_0 e ota_1.",
+                )
+            )
+        else:
+            err_code = part_analysis.error_code or "OTA_PARTITION_UNKNOWN"
+            items.append(
+                DiagnosticItem(
+                    code=err_code,
+                    severity="warning",
+                    category="ota",
+                    title="Partição OTA não verificável (estado desconhecido)",
+                    message=" ".join(part_analysis.issues)
+                    or f"Não foi possível confirmar slots OTA para '{env.board_build_partitions or 'padrão'}'.",
+                    recommendation="Defina um CSV de partições válido dentro do projeto ou uma tabela padrão conhecida.",
                 )
             )
 

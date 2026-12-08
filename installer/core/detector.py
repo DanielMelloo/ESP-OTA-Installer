@@ -10,6 +10,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from installer.core.partitions import analyze_partitions
 from installer.core.platformio_runner import clean_subprocess_env, find_pio_executable
 from installer.models.project import EnvironmentInfo, ProjectInfo
 from installer.models.state import ProjectState
@@ -440,6 +441,10 @@ def detect_project(
 
         family, det_source, det_conf, reg_flash = identify_board(detected_board)
         flash_mb = _extract_env_flash_mb(chosen, reg_flash)
+        app_partition_kb: int | None = None
+        if chosen is not None and family != "esp8266":
+            part_info = analyze_partitions(root, chosen.board_build_partitions, flash_mb=flash_mb)
+            app_partition_kb = part_info.app_partition_kb
 
         return ProjectInfo(
             root_path=str(root),
@@ -457,6 +462,7 @@ def detect_project(
             config_resolution=config_resolution,
             config_warnings=config_warnings,
             detected_flash_mb=flash_mb,
+            detected_app_partition_kb=app_partition_kb,
             src_dir=src_dir,
             lib_dir=lib_dir,
             data_dir=data_dir,
