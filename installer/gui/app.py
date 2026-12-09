@@ -19,6 +19,7 @@ from installer.core.device_manager import (
     list_serial_devices,
 )
 from installer.core.diagnostics import diagnose_project
+from installer.core.doctor import run_doctor
 from installer.core.engine import InstallerEngine, load_project_state
 from installer.core.journal import find_incomplete_operations, mark_operation_resolved
 from installer.core.operation_logger import list_operation_logs
@@ -328,6 +329,13 @@ class DesktopApi:
             return {"ok": True, "logs": list_operation_logs(project_path)}
         except Exception as exc:  # noqa: BLE001
             return self._error_response(exc, stage="logs")
+
+    def run_health_check(self, project_path: str | None = None) -> dict[str, Any]:
+        try:
+            rep = run_doctor(project_path=project_path or None)
+            return {"ok": True, "report": rep.to_dict()}
+        except Exception as exc:  # noqa: BLE001
+            return self._error_response(exc, stage="doctor")
 
     # --- Connected Devices, Compile/Flash & Live Serial Monitor ---
 
