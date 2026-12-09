@@ -1,0 +1,37 @@
+name: EUFI CI
+
+on:
+  push:
+    branches: ["main", "hardening/**"]
+  pull_request:
+    branches: ["main"]
+
+jobs:
+  test:
+    name: Pytest (${{ matrix.os }} / Python ${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.11", "3.12"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e . pytest
+
+      - name: Run pure-Python unit & integration tests
+        run: python -m pytest -v -m "not pio and not hardware"
+
+      - name: Verify catalog & environment health via eufi doctor
+        run: python -m installer.cli doctor --json
