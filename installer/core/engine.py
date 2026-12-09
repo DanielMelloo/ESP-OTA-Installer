@@ -17,6 +17,7 @@ from installer.core.catalog import ModuleCatalog
 from installer.core.detector import detect_project
 from installer.core.diagnostics import diagnose_project
 from installer.core.file_lock import check_file_writable
+from installer.core.journal import OperationJournal
 from installer.core.operation_logger import OperationLogger
 from installer.core.paths import PathValidationError, resolve_inside, validate_relative_path
 from installer.core.platformio_runner import run_build_test
@@ -1159,6 +1160,8 @@ class InstallerEngine:
         if plan.conflicts:
             report.operation_stage = "preview"
             report.mutated_project = False
+            report.install_status = "blocked"
+            report.build_status = "not_run"
             for c in plan.conflicts:
                 report.errors.append(f"Conflict on '{c.path}': {c.reason} ({c.resolution_hint})")
                 err_code = (
@@ -1195,6 +1198,8 @@ class InstallerEngine:
         if not diag.compatible:
             report.operation_stage = "compatibility"
             report.mutated_project = False
+            report.install_status = "blocked"
+            report.build_status = "not_run"
             report.errors = [
                 f"{item.title}: {item.message}" for item in diag.errors
             ] or ["Project is not compatible with selected ESP32/Arduino modules."]
@@ -1219,10 +1224,13 @@ class InstallerEngine:
             return report
 
         # Mandatory backup before ANY filesystem mutation (PRD §4, §14)
+        journal = OperationJournal(root, op_log.operation_id, "install", modules=plan.resolved_modules)
+        journal.start(stage="backup")
         report.operation_stage = "backup"
         _progress(22, "Criando backup automático do projeto...")
         backup = create_backup(root, reason="pre-install")
         report.backup_id = backup.backup_id
+        journal.advance("write", backup_id=backup.backup_id)
         op_log.record_stage("backup", "ok", f"Created backup {backup.backup_id}")
 
         try:
@@ -1289,6 +1297,7 @@ class InstallerEngine:
 
             # Patch platformio.ini safely
             report.operation_stage = "patch"
+            journal.advance("patch", mutated_project=report.mutated_project)
             _progress(74, "Atualizando platformio.ini e integrando src/main.cpp...")
             if project.project_type == "platformio" and project.selected_env:
                 ini_path = root / "platformio.ini"
@@ -1335,12 +1344,15 @@ class InstallerEngine:
             op_log.record_stage("patch", "ok", f"Patched {len(report.patched_files)} file(s)")
 
             report.operation_stage = "state"
+            journal.advance("state", mutated_project=report.mutated_project)
             save_project_state(root, state)
+            report.install_status = "succeeded"
             op_log.record_stage("state", "ok", "Persisted .eufi/state.json")
 
-            # Optional PlatformIO compile test
+            # Optional PlatformIO compile test (tracked independently from install_status)
             if run_compile_test:
                 report.operation_stage = "build"
+                journal.advance("build", mutated_project=report.mutated_project, install_status="succeeded")
                 _progress(84, "Executando compilação de teste (pio run)...")
                 report.build_test = run_build_test(
                     root,
@@ -1348,19 +1360,34 @@ class InstallerEngine:
                     line_cb=log_cb,
                     proc_holder=proc_holder,
                 )
-                if report.build_test.get("executed") and not report.build_test.get("success"):
+                if report.build_test.get("cancelled"):
+                    report.build_status = "cancelled"
+                elif not report.build_test.get("executed"):
+                    report.build_status = "skipped"
+                elif report.build_test.get("success"):
+                    report.build_status = "succeeded"
+                else:
+                    report.build_status = "failed"
                     warn_msg = "PlatformIO test build reported errors. Review build_test output or restore backup if needed."
                     report.warnings.append(warn_msg)
                     op_log.record_warning(warn_msg)
                 op_log.record_stage(
                     "build",
-                    "ok" if report.build_test.get("success") else "failed",
+                    report.build_status,
                     "Compile test finished",
                 )
+            else:
+                report.build_status = "not_run"
 
             report.success = True
             report.operation_stage = "complete"
             report.finished_at = _utc_now()
+            journal.finish(
+                "completed",
+                stage="complete",
+                install_status=report.install_status,
+                build_status=report.build_status,
+            )
             report.log_path = op_log.flush(
                 success=True,
                 backup_id=report.backup_id,
@@ -1384,9 +1411,11 @@ class InstallerEngine:
             try:
                 restore_backup(root, backup.backup_id)
                 report.rolled_back = True
+                report.install_status = "rolled_back"
                 report.warnings.append(f"Automatic rollback restored backup '{backup.backup_id}'.")
                 op_log.record_stage("rollback", "ok", f"Restored backup {backup.backup_id}")
             except Exception as rollback_exc:  # noqa: BLE001
+                report.install_status = "failed"
                 rb_err = classify_exception(
                     rollback_exc,
                     operation_stage="rollback",
@@ -1398,6 +1427,13 @@ class InstallerEngine:
                 report.errors.append(redact_text(f"Rollback failed: {rollback_exc}"))
             report.success = False
             report.finished_at = _utc_now()
+            journal.finish(
+                "rolled_back" if report.rolled_back else "failed",
+                stage=report.operation_stage,
+                install_status=report.install_status,
+                build_status=report.build_status,
+                error_summary="; ".join(report.errors[:2]),
+            )
             report.log_path = op_log.flush(
                 success=False,
                 backup_id=report.backup_id,

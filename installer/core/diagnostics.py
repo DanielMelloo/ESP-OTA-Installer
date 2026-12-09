@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from installer.core.file_lock import check_file_writable
+from installer.core.journal import find_incomplete_operations
 from installer.core.partitions import analyze_partitions
 from installer.core.platformio_runner import find_pio_executable
 from installer.models.project import DiagnosticItem, DiagnosticReport, EnvironmentInfo, ProjectInfo
@@ -385,6 +386,22 @@ def diagnose_project(project: ProjectInfo) -> DiagnosticReport:
                 title=f"Projeto já possui {len(project.installed_modules)} módulo(s) EUFI instalado(s)",
                 message=f"Módulos detectados: {', '.join(project.installed_modules)}.",
                 recommendation="Você pode selecionar novos módulos para adicionar de forma incremental sem perder os já instalados.",
+            )
+        )
+
+    # 7d. Detect incomplete/interrupted operations from .eufi/operations/ journal
+    incomplete_ops = find_incomplete_operations(root)
+    if incomplete_ops:
+        latest_inc = incomplete_ops[0]
+        bk_hint = f" (backup: '{latest_inc.backup_id}')" if latest_inc.backup_id else ""
+        items.append(
+            DiagnosticItem(
+                code="OP_INCOMPLETE_DETECTED",
+                severity="warning",
+                category="structure",
+                title=f"Operação anterior interrompida detectada ({len(incomplete_ops)})",
+                message=f"Operação '{latest_inc.operation_id}' ({latest_inc.operation}) parou na etapa '{latest_inc.stage}'{bk_hint}.",
+                recommendation="Restaure o backup pré-operação ou verifique os arquivos do projeto antes de iniciar uma nova instalação.",
             )
         )
 

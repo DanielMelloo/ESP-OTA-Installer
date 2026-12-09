@@ -20,6 +20,7 @@ from installer.core.device_manager import (
 )
 from installer.core.diagnostics import diagnose_project
 from installer.core.engine import InstallerEngine, load_project_state
+from installer.core.journal import find_incomplete_operations, mark_operation_resolved
 from installer.core.operation_logger import list_operation_logs
 from installer.core.paths import resource_path, runtime_dir
 from installer.models.errors import classify_exception
@@ -140,6 +141,7 @@ class DesktopApi:
                 "modules": modules_out,
                 "backups": [b.to_dict() for b in backups],
                 "state": state.to_dict(),
+                "incomplete_operations": [op.to_dict() for op in find_incomplete_operations(project.root_path)],
             }
         except Exception as exc:  # noqa: BLE001
             return self._error_response(exc, stage="analyze")

@@ -99,6 +99,8 @@ class OperationReport:
     diagnostic_id: str = ""
     operation_stage: str = ""
     mutated_project: bool = False
+    install_status: str = ""  # "succeeded" | "failed" | "rolled_back" | "blocked"
+    build_status: str = "not_run"  # "not_run" | "succeeded" | "failed" | "cancelled" | "skipped"
     structured_errors: list[dict[str, Any]] = field(default_factory=list)
     log_path: str = ""
 
