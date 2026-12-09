@@ -195,6 +195,74 @@
     toast(`Projeto '${res.project.name}' analisado com sucesso.`, "ok");
   }
 
+  function renderIncompleteOpsBanner() {
+    const host = $("incompleteOpsBanner");
+    if (!host) return;
+    const ops = state.analysis?.incomplete_operations || [];
+    if (!ops.length) {
+      host.innerHTML = "";
+      return;
+    }
+    const op = ops[0];
+    const bkBtn = op.backup_id
+      ? `<button type="button" class="btn btn-primary" id="btnRecoverIncompleteBackup">Restaurar Backup (${esc(op.backup_id)})</button>`
+      : "";
+    host.innerHTML = `
+      <div class="toast warn" style="margin-bottom:12px;">
+        <strong>Operação anterior interrompida detectada (${ops.length})</strong>
+        <div style="margin-top:4px;">Operação <code>${esc(op.operation_id)}</code> (${esc(op.operation)}) parou na etapa <strong>${esc(op.stage)}</strong>.</div>
+        <div class="row" style="margin-top:8px;">
+          ${bkBtn}
+          <button type="button" class="btn btn-secondary" id="btnDismissIncompleteOp">Marcar como Resolvida</button>
+        </div>
+      </div>`;
+    if ($("btnRecoverIncompleteBackup") && op.backup_id) {
+      $("btnRecoverIncompleteBackup").onclick = async () => {
+        if (!confirm(`Restaurar o backup '${op.backup_id}' e marcar a operação interrompida como resolvida?`)) return;
+        const r = await api().restore_project_backup(state.projectPath, op.backup_id);
+        if (!r.ok) return showError(r, "Falha ao restaurar backup.");
+        await api().resolve_incomplete_operation(state.projectPath, op.operation_id, "rolled_back");
+        await analyzeProject(state.projectPath, state.selectedEnv);
+        toast(`Backup '${op.backup_id}' restaurado e operação marcada como resolvida.`, "ok");
+      };
+    }
+    if ($("btnDismissIncompleteOp")) {
+      $("btnDismissIncompleteOp").onclick = async () => {
+        const r = await api().resolve_incomplete_operation(state.projectPath, op.operation_id, "abandoned");
+        if (!r.ok) return showError(r, "Falha ao marcar operação como resolvida.");
+        await analyzeProject(state.projectPath, state.selectedEnv);
+        toast("Operação interrompida marcada como resolvida.", "ok");
+      };
+    }
+  }
+
+  async function runDoctorCheck() {
+    const box = $("doctorResultBox");
+    if (!box) return;
+    box.style.display = "block";
+    box.innerHTML = `<div class="toast info">Executando verificação de saúde (EUFI Doctor)...</div>`;
+    const res = await api().run_health_check(state.projectPath || null);
+    if (!res.ok) {
+      box.style.display = "none";
+      return showError(res, "Falha ao executar Health Check.");
+    }
+    const rep = res.report;
+    const rows = (rep.checks || [])
+      .map(
+        (c) =>
+          `<div class="diag-item ${c.status === "error" ? "err" : c.status === "warning" ? "warn" : c.status === "ok" ? "ok" : "info"}">
+            <span class="badge ${c.status === "error" ? "err" : c.status === "warning" ? "warn" : c.status === "ok" ? "ok" : "info"}">${esc(c.status.toUpperCase())}</span>
+            <div><strong>${esc(c.name)}:</strong> ${esc(c.message)}${c.recommendation ? `<div class="muted">→ ${esc(c.recommendation)}</div>` : ""}</div>
+          </div>`
+      )
+      .join("");
+    box.innerHTML = `
+      <div class="toast ${rep.healthy ? "ok" : "warn"}" style="margin-bottom:8px;">
+        <strong>EUFI Doctor: ${rep.healthy ? "SAUDÁVEL" : "ATENÇÃO NECESSÁRIA"}</strong>
+      </div>
+      ${rows}`;
+  }
+
   function renderOverview() {
     const a = state.analysis;
     if (!a) return;
@@ -204,6 +272,7 @@
     const p = a.project;
     const d = a.diagnostics;
     $("projName").textContent = p.name;
+    renderIncompleteOpsBanner();
     $("projPathDisplay").textContent = p.root_path;
     $("metaType").textContent = p.project_type.toUpperCase();
     $("metaPlatform").textContent = p.detected_platform || "—";
@@ -491,13 +560,14 @@
       state.moduleOptions,
       state.selectedEnv || null,
       $("chkOverwriteConflicts").checked,
-      $("chkCompileTest").checked
+      $("chkCompileTest").checked,
+      state.lastPlan?.plan_fingerprint || null
     );
     if (!startRes.ok) {
       btn.disabled = false;
       btn.textContent = "Criar Backup & Instalar Módulos";
       updateInstallProgress(0, startRes.error, "err");
-      return toast(`Erro: ${startRes.error}`, "err");
+      return showError(startRes, "Erro ao iniciar instalação.");
     }
 
     if (state.installTimer) clearInterval(state.installTimer);
@@ -523,7 +593,7 @@
 
       if (st.error) {
         updateInstallProgress(st.progress || 100, st.error, "err");
-        return toast(`Erro: ${st.error}`, "err");
+        return showError(st, "Erro durante a instalação.");
       }
       if (st.result) {
         state.lastReport = st.result;
@@ -1051,6 +1121,7 @@
     toast(`Todos os ${res.removed_count} backup(s) foram apagados (${Math.round((res.freed_bytes || 0) / 1024)} KB liberados).`, "ok");
   };
 
+  if ($("btnHealthCheck")) $("btnHealthCheck").onclick = runDoctorCheck;
   $("btnRefreshDevices").onclick = refreshDevices;
   $("btnPioCompile").onclick = () => startPio("compile");
   $("btnPioUpload").onclick = () => startPio("upload");

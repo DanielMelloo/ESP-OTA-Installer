@@ -140,6 +140,7 @@ class OperationJournal:
             self.record.error_summary = redact_text(error_summary)
         self.record.finished_at = _utc_now()
         self._persist()
+        prune_old_operations(self.project_root, keep_latest=20)
 
 
 def list_operations(project_root: Path | str) -> list[OperationJournalRecord]:
@@ -186,3 +187,27 @@ def mark_operation_resolved(
         encoding="utf-8",
     )
     return rec
+
+
+def prune_old_operations(project_root: Path | str, *, keep_latest: int = 20) -> int:
+    """Remove oldest finished operation journals beyond `keep_latest`. Never removes 'in_progress'."""
+    root = Path(project_root).resolve()
+    odir = _ops_dir(root)
+    if not odir.is_dir():
+        return 0
+    finished_files: list[Path] = []
+    for path in sorted(odir.glob("*.json"), reverse=True):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and data.get("status") != "in_progress":
+                finished_files.append(path)
+        except (OSError, json.JSONDecodeError):
+            continue
+    removed = 0
+    for stale in finished_files[max(0, int(keep_latest)) :]:
+        try:
+            stale.unlink(missing_ok=True)
+            removed += 1
+        except OSError:
+            pass
+    return removed

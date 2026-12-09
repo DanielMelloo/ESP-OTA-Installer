@@ -113,6 +113,7 @@ class OperationLogger:
                 json.dumps(payload, indent=2, ensure_ascii=False),
                 encoding="utf-8",
             )
+            prune_old_logs(self.project_root, keep_latest=30)
             return rel_path
         except OSError:
             return ""
@@ -154,3 +155,20 @@ def read_operation_log(project_root: Path | str, operation_id: str) -> dict[str,
     if not target.is_file():
         raise FileNotFoundError(f"Operation log not found: {operation_id}")
     return json.loads(target.read_text(encoding="utf-8"))
+
+
+def prune_old_logs(project_root: Path | str, *, keep_latest: int = 30) -> int:
+    """Keep only the newest `keep_latest` log files in <project>/.eufi/logs/."""
+    root = Path(project_root).resolve()
+    ldir = _logs_dir(root)
+    if not ldir.is_dir():
+        return 0
+    files = sorted(ldir.glob("*.json"), reverse=True)
+    removed = 0
+    for stale in files[max(0, int(keep_latest)) :]:
+        try:
+            stale.unlink(missing_ok=True)
+            removed += 1
+        except OSError:
+            pass
+    return removed

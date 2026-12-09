@@ -1,0 +1,139 @@
+================================================================================
+ESP UNIVERSAL FRAMEWORK INSTALLER (EUFI)
+RELATORIO CONSOLIDADO DE LIMITACOES CONHECIDAS E ERROS DE IMPLEMENTACAO
+Data: 08/12/2026 | Commit main: 306fc41
+================================================================================
+
+--------------------------------------------------------------------------------
+1. LIMITACOES ATUAIS DO SISTEMA (AINDA EM ABERTO)
+--------------------------------------------------------------------------------
+
+1.1. Deteccao de Placas e Configuracao PlatformIO (detector.py)
+- O registro oficial KNOWN_BOARDS cobre os Board IDs mais comuns de ESP32,
+  ESP32-S2, ESP32-S3, ESP32-C3, ESP32-C6, ESP32-H2 e ESP8266. Placas customizadas
+  fora dessa lista caem na heuristica de nome (confianca "low", sem flash
+  conhecida) ou em "unresolved" (confianca "none").
+- O parser nativo resolve [env], extends (com protecao contra ciclos) e
+  interpolacoes ${section.option} / ${this.option} / ${sysenv.VAR}, mas
+  projetos que dependem de extra_configs ou scripts dinamicos do PlatformIO
+  exigem o PlatformIO CLI instalado para resolucao completa; sem o CLI, o
+  diagnostico fica em modo parcial (config_resolution = "partial").
+- Nao ha ainda backend de instalacao/build para Arduino IDE puro (.ino sem
+  platformio.ini) nem para ESP-IDF puro (sem framework = arduino).
+- ESP8266 e tratado em perfil separado e bloqueado para os modulos v1.0
+  (que dependem de NVS, Wi-Fi/lwIP e APIs exclusivas do ESP32).
+
+1.2. Particoes e OTA (partitions.py / diagnostics.py)
+- O parser real de CSV valida tabelas customizadas locais e as tabelas built-in
+  padrao do Arduino-ESP32 (default.csv, min_spiffs.csv, default_8mb.csv,
+  huge_app.csv, no_ota.csv, etc.). Tabelas built-in muito especificas de cores
+  de terceiros fora dessa lista retornam estado "unknown" (OTA_PARTITION_NOT_FOUND)
+  ate que o CSV esteja presente no diretorio do projeto.
+- A validacao de tamanho minimo de particao de app (min_app_partition_kb)
+  compara o tamanho estatico da particao; o tamanho real do binario compilado
+  so pode ser confirmado executando o build do PlatformIO.
+
+1.3. Seguranca de Pacotes e Caminhos (catalog.py / paths.py)
+- Pacotes oficiais usam trust_level = "official" e verificacao de checksum
+  SHA-256 local; ainda nao ha assinatura criptografica (ex.: Ed25519) para
+  pacotes de terceiros distribuidos remotamente.
+- No Windows sem privilegio de administrador / Modo Desenvolvedor, o teste real
+  de symlink do SO (os.symlink) e pulado (1 skipped); o comportamento de
+  bloqueio de symlink fora da raiz e validado via mock no Windows e nativamente
+  no Linux (CI ubuntu-latest).
+
+1.4. Patcher de Codigo C++ (source_patcher.py)
+- Macros de pre-processador que expandem o proprio cabecalho de setup()/loop()
+  (ex.: #define DEFINE_SETUP void setup()) nao sao expandidas pelo parser
+  estatico e geram aviso para integracao manual.
+- Multiplas definicoes top-level de setup() ou loop() (ex.: ramos #ifdef/#else)
+  sao bloqueadas com PATCH_AMBIGUOUS em vez de adivinhar o ramo correto.
+
+1.5. Journal de Operacoes, Logs e Recuperacao (journal.py / recovery.py)
+- A recuperacao automatica cobre apenas acoes estritamente reversiveis
+  (desconectar monitor serial interno antes do upload e retry curto de trava
+  transitoria de arquivo). Conflitos, state.json corrompido, falta de espaco e
+  falhas de build exigem acao explicita do usuario.
+- Poda automatica de journals concluidos (ultimos 20) e logs (ultimos 30) e
+  journal/log em uninstall() foram implementados e validados por testes.
+
+1.6. GUI Desktop e Executavel Portatil (app.py / app.js / EUFI-Installer.exe)
+- A GUI ja possui banner de operacao interrompida com recuperacao/resolucao em
+  1 clique, botao "Health Check (Doctor)" e envio de expected_plan_fingerprint
+  entre preview e instalacao.
+- O executavel portatil dist/EUFI-Installer.exe e compilado apenas para Windows
+  x64 e nao e assinado digitalmente (pode disparar alerta SmartScreen).
+
+1.7. Testes em Hardware Real e NAT
+- A suite automatizada (178 passed, 1 skipped) valida 100% da logica Python,
+  CLI, ponte GUI, seguranca, particoes, journal e patcher sem depender de
+  internet ou hardware.
+- Testes marcados com @pytest.mark.pio e @pytest.mark.hardware ainda precisam
+  de execucao manual em placas fisicas reais (ESP32 classico, S2, S3, C3, C6,
+  H2) para certificar cada modulo na matriz de hardware.
+- A deteccao de NAT (IP_NAPT) verifica plataforma pioarduino ou flag de build,
+  mas a confirmacao efetiva de encaminhamento de pacotes depende de build e
+  teste em placa fisica.
+
+--------------------------------------------------------------------------------
+2. ERROS DE IMPLEMENTACAO ENCONTRADOS E CORRIGIDOS NO CICLO
+--------------------------------------------------------------------------------
+
+2.1. Erros de Firmware / PlatformIO / Hardware (Corrigidos)
+- [CORRIGIDO] Comentario "// #include <EufiFramework.h>" no src/main.cpp
+  impedia a injecao real do #include pelo source_patcher.py (regex ignorava
+  comentarios). Corrigido com mascaramento de comentarios/strings preservando
+  offsets.
+- [CORRIGIDO] Plataforma pioarduino "stable" (61.4.0) quebrava o penv oficial
+  do PlatformIO (ModuleNotFoundError: certifi). Corrigido fixando a release
+  53.03.13 (Arduino-ESP32 3.1.3 / ESP-IDF 5.3) + toolchain-xtensa-esp-elf e
+  sanitizando variaveis PyInstaller com clean_subprocess_env().
+- [CORRIGIDO] Flag invalida "pio run --project-option" no upload em
+  device_manager.py. Corrigido passando PLATFORMIO_UPLOAD_SPEED via ambiente.
+- [CORRIGIDO] Erro de compilacao em EufiNatRouter.cpp no ESP-IDF 5.3
+  ("'dhcps_offer_t' was not declared"). Corrigido usando uint8_t offer = 1 e
+  removendo o header obsoleto <dhcpserver/dhcpserver_options.h>.
+- [CORRIGIDO] IP do Access Point inacessivel em 192.168.4.1 quando o modulo
+  NAT mudava a sub-rede para 192.168.40.1; alem da falta de banner serial com
+  SSID/IP no boot. Unificado para 192.168.4.1 com banner no boot, reimpressao
+  apos 3s e comando serial "status".
+- [CORRIGIDO] Opcao lib_ldf_mode = chain+ quebrava inclusao de Network.h no
+  Arduino-ESP32 3.1.3. Substituido por lib_ignore = LittleFS no modo PROGMEM.
+
+2.2. Erros de Implementacao / Seguranca / Regressao (Corrigidos no Hardening)
+- [CORRIGIDO] Falta de confinamento de caminhos em catalog.py, engine.py e
+  backup.py (comparacao fragil com startswith() e confianca cega em caminhos de
+  manifestos, ZIPs e state.json). Corrigido com resolve_inside() centralizado.
+- [CORRIGIDO] Restauracao de backup apagava arquivos do projeto antes de
+  validar/extrair o ZIP. Corrigido com validacao previa, staging temporario,
+  snapshot pre-restauracao e rollback.
+- [CORRIGIDO] Escritas nao atomicas de arquivos e state.json podiam corromper o
+  estado em caso de falha no meio da gravacao. Corrigido com atomic_io.py.
+- [CORRIGIDO] Placas desconhecidas caiam silenciosamente em board_family =
+  "esp32" apenas pela string platform = espressif32. Corrigido para retornar
+  "unknown" com confianca "none".
+- [CORRIGIDO] Classificacao de conflitos em engine.py usou atributo inexistente
+  c.conflict_type e depois delimitador com colchetes "[MODULE_INCOMPATIBLE]" em
+  vez de "MODULE_INCOMPATIBLE". Detectado pelos testes e corrigido.
+- [CORRIGIDO] FileNotFoundError na etapa "restore" era classificado como
+  PACKAGE_FILE_MISSING em vez de RESTORE_FAILED em errors.py. Corrigido.
+- [CORRIGIDO] Validacao de opcoes em catalog.py usou opt.type/min_val/max_val
+  em vez de opt.option_type/min_value/max_value. Detectado pelos testes e
+  corrigido.
+- [CORRIGIDO] strip_eufi_from_source() removia o BOM UTF-8 (\ufeff) do arquivo
+  do usuario quando o #include gerenciado era inserido na linha 1. Corrigido
+  para preservar o BOM intacto na desinstalacao.
+
+--------------------------------------------------------------------------------
+3. RESUMO EXECUTIVO DE PRIORIDADE PARA PROXIMA ITERACAO
+--------------------------------------------------------------------------------
+[CONCLUIDO] 1. Ligar expected_plan_fingerprint, banner de operacao interrompida
+               e botao "Health Check (Doctor)" no frontend app.js da GUI.
+[CONCLUIDO] 2. Estender OperationJournal/OperationLogger para uninstall() e
+               adicionar poda automatica de logs/journals antigos em .eufi/.
+[PENDENTE]  3. Executar bateria de testes @pytest.mark.pio e @pytest.mark.hardware
+               em placas fisicas (ESP32, S2, S3, C3) para consolidar a matriz
+               real de suporte.
+[PENDENTE]  4. Avaliar assinatura criptografica (Ed25519) para pacotes de
+               terceiros.
+================================================================================

@@ -87,6 +87,7 @@
         </div>
 
         <div id="projectOverviewContent" style="display:none">
+          <div id="incompleteOpsBanner"></div>
           <div class="card">
             <div class="card-head">
               <div>
@@ -115,10 +116,12 @@
             <div class="card-head">
               <h3>Diagnóstico de Compatibilidade & Segurança</h3>
               <div class="row">
+                <button class="btn btn-secondary" id="btnHealthCheck" type="button">Health Check (Doctor)</button>
                 <button class="btn btn-secondary" id="btnCopyDiagnostics">Copiar Diagnóstico</button>
                 <button class="btn btn-primary" id="btnGoModules">Escolher Módulos →</button>
               </div>
             </div>
+            <div id="doctorResultBox" style="display:none; margin-bottom:12px;"></div>
             <div id="diagnosticsList" class="diag-list"></div>
           </div>
         </div>

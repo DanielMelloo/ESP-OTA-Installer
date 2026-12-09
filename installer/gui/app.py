@@ -175,6 +175,7 @@ class DesktopApi:
         env_name: str | None = None,
         overwrite_conflicts: bool = False,
         run_compile_test: bool = False,
+        expected_plan_fingerprint: str | None = None,
     ) -> dict[str, Any]:
         try:
             report = self.engine.install(
@@ -183,6 +184,7 @@ class DesktopApi:
                 options=options,
                 selected_env=env_name or None,
                 overwrite_conflicts=overwrite_conflicts,
+                expected_plan_fingerprint=expected_plan_fingerprint or None,
                 run_compile_test=run_compile_test,
             )
             return {"ok": True, "report": report.to_dict()}
@@ -213,6 +215,7 @@ class DesktopApi:
         env_name: str | None = None,
         overwrite_conflicts: bool = False,
         run_compile_test: bool = False,
+        expected_plan_fingerprint: str | None = None,
     ) -> dict[str, Any]:
         with self._install_lock:
             if self._install_state["running"]:
@@ -260,6 +263,7 @@ class DesktopApi:
                     options=options,
                     selected_env=env_name or None,
                     overwrite_conflicts=overwrite_conflicts,
+                    expected_plan_fingerprint=expected_plan_fingerprint or None,
                     run_compile_test=run_compile_test,
                     progress_cb=_on_progress,
                     log_cb=_log,
@@ -336,6 +340,15 @@ class DesktopApi:
             return {"ok": True, "report": rep.to_dict()}
         except Exception as exc:  # noqa: BLE001
             return self._error_response(exc, stage="doctor")
+
+    def resolve_incomplete_operation(
+        self, project_path: str, operation_id: str, resolution: str = "abandoned"
+    ) -> dict[str, Any]:
+        try:
+            rec = mark_operation_resolved(project_path, operation_id, resolution=resolution)
+            return {"ok": True, "operation": rec.to_dict()}
+        except Exception as exc:  # noqa: BLE001
+            return self._error_response(exc, stage="journal")
 
     # --- Connected Devices, Compile/Flash & Live Serial Monitor ---
 

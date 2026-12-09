@@ -1519,6 +1519,8 @@ class InstallerEngine:
         project = detect_project(project_path)
         root = Path(project.root_path)
         state = load_project_state(root)
+        op_log = OperationLogger(root, "uninstall")
+        op_log.set_metadata(module_ids=list(module_ids), force_modified=force_modified)
 
         report = OperationReport(
             operation="uninstall",
@@ -1527,6 +1529,12 @@ class InstallerEngine:
             finished_at=started_at,
             project_root=str(root),
             modules_affected=list(module_ids),
+            operation_id=op_log.operation_id,
+            diagnostic_id=op_log.diagnostic_id,
+            operation_stage="validate",
+            mutated_project=False,
+            install_status="blocked",
+            build_status="not_run",
         )
 
         installed_ids = set(state.modules.keys())
@@ -1591,10 +1599,16 @@ class InstallerEngine:
             report.finished_at = _utc_now()
             return report
 
+        journal = OperationJournal(root, op_log.operation_id, "uninstall", modules=list(module_ids))
+        journal.start(stage="backup")
+        report.operation_stage = "backup"
         backup = create_backup(root, reason="pre-uninstall")
         report.backup_id = backup.backup_id
+        journal.advance("uninstall", backup_id=backup.backup_id)
+        op_log.record_stage("backup", "ok", f"Created backup {backup.backup_id}")
 
         try:
+            report.operation_stage = "uninstall"
             for mid in sorted(target_ids):
                 rec = state.modules.pop(mid)
                 for rel_path, expected_hash in rec.managed_files.items():
@@ -1637,7 +1651,7 @@ class InstallerEngine:
                     old_ini = ini_path.read_text(encoding="utf-8", errors="replace")
                     new_ini = _strip_eufi_managed_lines(old_ini)
                     if new_ini != old_ini:
-                        ini_path.write_text(new_ini, encoding="utf-8")
+                        atomic_write_text(ini_path, new_ini, encoding="utf-8")
                         report.patched_files.append("platformio.ini")
 
                 # Remove only EUFI-managed injected lines from user main source
@@ -1701,7 +1715,7 @@ class InstallerEngine:
                     old_ini = ini_path.read_text(encoding="utf-8", errors="replace")
                     new_ini = _patch_platformio_ini(old_ini, env_name, deps, flags, use_lfs, upgrade_nat_rem)
                     if new_ini != old_ini:
-                        ini_path.write_text(new_ini, encoding="utf-8")
+                        atomic_write_text(ini_path, new_ini, encoding="utf-8")
                         report.patched_files.append("platformio.ini")
 
             # Non-destructively inject EUFI hooks into user main source (src/main.cpp)
@@ -1719,21 +1733,56 @@ class InstallerEngine:
                     else:
                         report.skipped_files.append(project.main_source_path)
 
+            report.mutated_project = bool(
+                report.removed_files or report.updated_files or report.patched_files
+            )
+            report.operation_stage = "state"
+            journal.advance("state", mutated_project=report.mutated_project)
             save_project_state(root, state)
             report.success = True
+            report.install_status = "succeeded"
+            report.operation_stage = "complete"
             report.finished_at = _utc_now()
+            journal.finish("completed", stage="complete", install_status="succeeded", build_status="not_run")
+            report.log_path = op_log.flush(
+                success=True,
+                backup_id=report.backup_id,
+                mutated_project=report.mutated_project,
+            )
             self._write_operation_log(root, report)
             return report
 
         except Exception as exc:  # noqa: BLE001
+            err_obj = classify_exception(
+                exc,
+                operation_stage=report.operation_stage,
+                mutated_project=report.mutated_project,
+                operation_id=op_log.operation_id,
+            )
+            report.structured_errors.append(err_obj.to_dict())
+            op_log.record_error(err_obj)
             report.errors.append(redact_text(f"Uninstall failed: {exc}"))
             try:
                 restore_backup(root, backup.backup_id)
                 report.rolled_back = True
+                report.install_status = "rolled_back"
             except Exception as rb_exc:  # noqa: BLE001
+                report.install_status = "failed"
                 report.errors.append(redact_text(f"Rollback failed: {rb_exc}"))
             report.success = False
             report.finished_at = _utc_now()
+            journal.finish(
+                "rolled_back" if report.rolled_back else "failed",
+                stage=report.operation_stage,
+                install_status=report.install_status,
+                build_status="not_run",
+                error_summary="; ".join(report.errors[:2]),
+            )
+            report.log_path = op_log.flush(
+                success=False,
+                backup_id=report.backup_id,
+                mutated_project=report.mutated_project,
+            )
             return report
 
     def _write_operation_log(self, root: Path, report: OperationReport) -> None:
