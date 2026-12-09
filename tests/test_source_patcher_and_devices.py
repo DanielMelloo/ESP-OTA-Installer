@@ -124,3 +124,42 @@ def test_hardware_error_advisor_identifies_common_esp_and_serial_failures() -> N
         assert advice is not None, f"Expected advice for: {raw_err}"
         assert advice["code"] == expected_code
         assert len(advice["steps"]) >= 2
+
+
+def test_streaming_pio_runner_erase_action_and_serial_release(tmp_path, monkeypatch) -> None:
+    from installer.core import device_manager as dm
+
+    captured: dict = {}
+
+    class _FakeProc:
+        def __init__(self, cmd, **kwargs):
+            captured["cmd"] = cmd
+            self.stdout = iter(["Erasing flash (this may take a while)...\n", "Chip erase completed successfully\n"])
+
+        def wait(self):
+            return 0
+
+    monkeypatch.setattr(dm, "find_pio_executable", lambda: "pio")
+    monkeypatch.setattr(dm.subprocess, "Popen", _FakeProc)
+
+    api = DesktopApi()
+    disconnected = {"called": False}
+    monkeypatch.setattr(api.serial_monitor, "is_connected", lambda: True)
+    monkeypatch.setattr(api.serial_monitor, "disconnect", lambda: disconnected.__setitem__("called", True))
+
+    res = api.start_pio_action(str(tmp_path), "erase", env_name="esp32dev", port="COM9")
+    assert res["ok"] is True
+    assert disconnected["called"] is True
+
+    # Wait briefly for fake worker thread to complete
+    import time
+
+    for _ in range(50):
+        st = api.poll_pio_output(0)
+        if not st["running"]:
+            break
+        time.sleep(0.02)
+
+    assert "-t" in captured["cmd"] and "erase" in captured["cmd"]
+    assert "--upload-port" in captured["cmd"] and "COM9" in captured["cmd"]
+    assert st["returncode"] == 0

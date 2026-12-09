@@ -302,6 +302,12 @@ class StreamingPioRunner:
                 up = min(100, int(pcts[-1]))
                 self._progress = max(self._progress, min(98, int(72 + up * 0.26)))
                 self._stage = f"Gravando flash no ESP32 ({up}%)..."
+        elif "erasing flash" in low:
+            self._progress = max(self._progress, 75)
+            self._stage = "Apagando toda a flash do ESP32..."
+        elif "chip erase completed" in low:
+            self._progress = max(self._progress, 96)
+            self._stage = "Flash apagada com sucesso!"
         elif "hard resetting" in low or "leaving..." in low:
             self._progress = 99
             self._stage = "Reiniciando ESP32..."
@@ -321,7 +327,7 @@ class StreamingPioRunner:
         port: str | None = None,
         upload_speed: int | None = None,
     ) -> dict[str, Any]:
-        """Start `compile`, `upload`, or `uploadfs` in a background thread."""
+        """Start `compile`, `upload`, `uploadfs`, or `erase` in a background thread."""
         pio = find_pio_executable()
         if not pio:
             msg = "PlatformIO CLI not found. Install PlatformIO Core to compile or flash."
@@ -344,6 +350,10 @@ class StreamingPioRunner:
                 cmd.extend(["--upload-port", port])
         elif action == "uploadfs":
             cmd.extend(["-t", "uploadfs"])
+            if port:
+                cmd.extend(["--upload-port", port])
+        elif action == "erase":
+            cmd.extend(["-t", "erase"])
             if port:
                 cmd.extend(["--upload-port", port])
         elif action != "compile":
@@ -505,6 +515,12 @@ class SerialMonitorSession:
                 up = min(100, int(pcts[-1]))
                 self._progress = max(self._progress, min(98, int(72 + up * 0.26)))
                 self._stage = f"Gravando flash no ESP32 ({up}%)..."
+        elif "erasing flash" in low:
+            self._progress = max(self._progress, 75)
+            self._stage = "Apagando toda a flash do ESP32..."
+        elif "chip erase completed" in low:
+            self._progress = max(self._progress, 96)
+            self._stage = "Flash apagada com sucesso!"
         elif "hard resetting" in low or "leaving..." in low:
             self._progress = 99
             self._stage = "Reiniciando ESP32..."

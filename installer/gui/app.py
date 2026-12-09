@@ -370,8 +370,8 @@ class DesktopApi:
     ) -> dict[str, Any]:
         if not project_path:
             return {"ok": False, "error": "Select and analyze a project first."}
-        # Automatically release the COM port before flashing
-        if action in {"upload", "uploadfs"} and self.serial_monitor.is_connected():
+        # Automatically release the COM port before flashing or erasing
+        if action in {"upload", "uploadfs", "erase"} and self.serial_monitor.is_connected():
             self.serial_monitor.disconnect()
         return self.pio_runner.start(
             action=action,

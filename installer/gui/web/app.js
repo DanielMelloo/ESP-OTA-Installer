@@ -835,9 +835,15 @@
       toast("Selecione e analise um projeto antes de compilar ou gravar.", "warn");
       return;
     }
-    if ((action === "upload" || action === "uploadfs") && !state.selectedPort) {
-      toast("Conecte e selecione uma porta COM para fazer upload.", "warn");
+    if ((action === "upload" || action === "uploadfs" || action === "erase") && !state.selectedPort) {
+      toast("Conecte e selecione uma porta COM antes de executar esta operação.", "warn");
       return;
+    }
+    if (action === "erase") {
+      const ok = confirm(
+        `ATENÇÃO: Isso vai apagar TODA a memória flash do ESP32 na porta ${state.selectedPort} (firmware, credenciais NVS, Wi-Fi salvo e LittleFS).\n\nSerá necessário compilar e gravar o firmware novamente depois.\n\nDeseja continuar?`
+      );
+      if (!ok) return;
     }
 
     const speedVal = $("uploadSpeedSelect").value;
@@ -872,6 +878,7 @@
     $("btnPioCompile").disabled = busy;
     $("btnPioUpload").disabled = busy;
     $("btnPioUploadFs").disabled = busy;
+    if ($("btnPioErase")) $("btnPioErase").disabled = busy;
     $("btnPioCancel").style.display = busy ? "inline-block" : "none";
     const badge = $("pioStatusBadge");
     if (busy) {
@@ -1126,6 +1133,7 @@
   $("btnPioCompile").onclick = () => startPio("compile");
   $("btnPioUpload").onclick = () => startPio("upload");
   $("btnPioUploadFs").onclick = () => startPio("uploadfs");
+  if ($("btnPioErase")) $("btnPioErase").onclick = () => startPio("erase");
   $("btnPioCancel").onclick = () => api().cancel_pio_action();
 
   $("btnSerialToggle").onclick = () => {
