@@ -196,6 +196,38 @@ def classify_exception(
         )
 
     if isinstance(exc, FileNotFoundError):
+        if operation_stage == "restore":
+            return EufiError(
+                code=RESTORE_FAILED,
+                category="backup",
+                severity="error",
+                message="Backup solicitado não foi encontrado para restauração.",
+                details=raw_msg,
+                probable_cause="O ID do backup informado não existe ou o arquivo ZIP foi removido.",
+                suggested_action="Liste os backups disponíveis em 'eufi backups' ou na aba Backups.",
+                recoverable=False,
+                retryable=False,
+                operation_stage=operation_stage,
+                affected_path=affected_path or redact_text(str(getattr(exc, "filename", "") or "")),
+                mutated_project=mutated_project,
+                operation_id=operation_id,
+            )
+        if operation_stage == "backup":
+            return EufiError(
+                code=BACKUP_FAILED,
+                category="backup",
+                severity="error",
+                message="Arquivo de backup não encontrado.",
+                details=raw_msg,
+                probable_cause="O backup informado não existe ou já foi removido.",
+                suggested_action="Atualize a lista de backups antes de repetir a operação.",
+                recoverable=False,
+                retryable=False,
+                operation_stage=operation_stage,
+                affected_path=affected_path or redact_text(str(getattr(exc, "filename", "") or "")),
+                mutated_project=mutated_project,
+                operation_id=operation_id,
+            )
         is_project = operation_stage in {"detect", "inspect", "diagnose", "analyze"}
         return EufiError(
             code=PROJECT_NOT_FOUND if is_project else PACKAGE_FILE_MISSING,

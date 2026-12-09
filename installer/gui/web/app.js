@@ -42,6 +42,37 @@
     $("toastArea").innerHTML = `<div class="toast ${kind}">${esc(msg)}</div>`;
   }
 
+  function renderStructuredErrorHtml(info, fallbackMsg = "Operação falhou.") {
+    if (!info || typeof info !== "object") {
+      return `<div class="toast err">${esc(fallbackMsg)}</div>`;
+    }
+    const code = info.code ? `<strong>[${esc(info.code)}]</strong> ` : "";
+    const msg = esc(info.message || fallbackMsg);
+    const cause = info.probable_cause
+      ? `<div class="muted" style="margin-top:4px;">Causa provável: ${esc(info.probable_cause)}</div>`
+      : "";
+    const action = info.suggested_action
+      ? `<div style="margin-top:4px;"><strong>Próximo passo:</strong> ${esc(info.suggested_action)}</div>`
+      : "";
+    const refs = [info.operation_id && `op=${info.operation_id}`, info.diagnostic_id && `diag=${info.diagnostic_id}`]
+      .filter(Boolean)
+      .join(" · ");
+    const details =
+      info.details || refs
+        ? `<details style="margin-top:6px;"><summary class="muted" style="cursor:pointer;">Detalhes técnicos${refs ? ` (${esc(refs)})` : ""}</summary><pre class="code-block" style="margin-top:4px;">${esc(info.details || refs)}</pre></details>`
+        : "";
+    return `<div class="toast err">${code}${msg}${cause}${action}${details}</div>`;
+  }
+
+  function showError(res, fallbackMsg = "Operação falhou.") {
+    if (res && typeof res === "object" && res.error_info) {
+      $("toastArea").innerHTML = renderStructuredErrorHtml(res.error_info, res.error || fallbackMsg);
+      return;
+    }
+    const text = (res && typeof res === "object" ? res.error : res) || fallbackMsg;
+    toast(text, "err");
+  }
+
   async function copyText(text, btnEl = null) {
     const payload = String(text ?? "");
     let copied = false;
@@ -533,8 +564,15 @@
         <span class="badge">Removidos: ${r.removed_files.length}</span>
         <span class="badge">Ignorados: ${r.skipped_files.length}</span>
       </div>`;
-    if (r.errors?.length) {
+    if (r.structured_errors?.length) {
+      html += r.structured_errors
+        .map((se) => renderStructuredErrorHtml(se, se.message || "Erro na operação"))
+        .join("");
+    } else if (r.errors?.length) {
       html += r.errors.map((e) => `<div class="toast err">${esc(e)}</div>`).join("");
+    }
+    if (r.log_path) {
+      html += `<div class="muted" style="margin-top:4px;">Log estruturado salvo em: <code>${esc(r.log_path)}</code></div>`;
     }
     if (r.warnings?.length) {
       html += r.warnings.map((w) => `<div class="toast warn">${esc(w)}</div>`).join("");
@@ -595,7 +633,7 @@
         )
           return;
         const res = await api().restore_project_backup(state.projectPath, bid);
-        if (!res.ok) return toast(`Falha na restauração: ${res.error}`, "err");
+        if (!res.ok) return showError(res, "Falha na restauração.");
         await analyzeProject(state.projectPath, state.selectedEnv);
         toast(`Backup '${bid}' restaurado com sucesso.`, "ok");
       };

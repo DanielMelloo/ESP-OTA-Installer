@@ -20,6 +20,7 @@ from installer.core.device_manager import (
 )
 from installer.core.diagnostics import diagnose_project
 from installer.core.engine import InstallerEngine, load_project_state
+from installer.core.operation_logger import list_operation_logs
 from installer.core.paths import resource_path, runtime_dir
 from installer.models.errors import classify_exception
 
@@ -270,11 +271,13 @@ class DesktopApi:
                     )
                     self._install_state["result"] = report.to_dict()
             except Exception as exc:  # noqa: BLE001
+                err_obj = classify_exception(exc, operation_stage="install")
                 with self._install_lock:
                     self._install_state["running"] = False
                     self._install_state["done"] = True
-                    self._install_state["error"] = str(exc)
-                    self._install_state["stage"] = "Erro durante a instalação."
+                    self._install_state["error"] = err_obj.message
+                    self._install_state["error_info"] = err_obj.to_dict()
+                    self._install_state["stage"] = f"Erro [{err_obj.code}] durante a instalação."
 
         threading.Thread(target=_worker, daemon=True).start()
         return {"ok": True}
@@ -302,21 +305,27 @@ class DesktopApi:
             res = delete_backup(project_path, backup_id)
             return {"ok": True, **res}
         except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "error": str(exc)}
+            return self._error_response(exc, stage="backup")
 
     def prune_project_backups(self, project_path: str, keep_latest: int = 3) -> dict[str, Any]:
         try:
             res = prune_backups(project_path, keep_latest=int(keep_latest))
             return {"ok": True, **res}
         except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "error": str(exc)}
+            return self._error_response(exc, stage="backup")
 
     def restore_project_backup(self, project_path: str, backup_id: str) -> dict[str, Any]:
         try:
             rec = restore_backup(project_path, backup_id)
             return {"ok": True, "restored": rec.to_dict()}
         except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "error": str(exc)}
+            return self._error_response(exc, stage="restore")
+
+    def get_operation_logs(self, project_path: str) -> dict[str, Any]:
+        try:
+            return {"ok": True, "logs": list_operation_logs(project_path)}
+        except Exception as exc:  # noqa: BLE001
+            return self._error_response(exc, stage="logs")
 
     # --- Connected Devices, Compile/Flash & Live Serial Monitor ---
 
@@ -324,7 +333,9 @@ class DesktopApi:
         try:
             return {"ok": True, "devices": list_serial_devices()}
         except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "error": str(exc), "devices": []}
+            resp = self._error_response(exc, stage="serial")
+            resp["devices"] = []
+            return resp
 
     def start_pio_action(
         self,
