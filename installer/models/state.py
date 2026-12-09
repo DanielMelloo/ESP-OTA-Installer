@@ -95,6 +95,12 @@ class OperationReport:
     build_test: dict[str, Any] | None = None
     rolled_back: bool = False
     integration_snippet: str = ""
+    operation_id: str = ""
+    diagnostic_id: str = ""
+    operation_stage: str = ""
+    mutated_project: bool = False
+    structured_errors: list[dict[str, Any]] = field(default_factory=list)
+    log_path: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

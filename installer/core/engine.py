@@ -17,11 +17,19 @@ from installer.core.catalog import ModuleCatalog
 from installer.core.detector import detect_project
 from installer.core.diagnostics import diagnose_project
 from installer.core.file_lock import check_file_writable
+from installer.core.operation_logger import OperationLogger
 from installer.core.paths import PathValidationError, resolve_inside, validate_relative_path
 from installer.core.platformio_runner import run_build_test
 from installer.core.security_audit import redact_data, redact_text, sha256_bytes, sha256_file
 from installer.core.source_patcher import inject_eufi_into_source, strip_eufi_from_source
 from installer.core.web_bundler import generate_littlefs_assets, generate_progmem_header
+from installer.models.errors import (
+    COMPATIBILITY_UNKNOWN,
+    CONFLICT_DETECTED,
+    EufiError,
+    MODULE_INCOMPATIBLE,
+    classify_exception,
+)
 from installer.models.package import (
     COMPAT_INCOMPATIBLE,
     COMPAT_UNKNOWN,
@@ -1113,6 +1121,14 @@ class InstallerEngine:
         _progress(8, "Analisando projeto e verificando travas de arquivos...")
         project = detect_project(project_path, selected_env=selected_env)
         root = Path(project.root_path)
+        op_log = OperationLogger(root, "install")
+        op_log.set_metadata(
+            selected_modules=selected_modules,
+            selected_env=project.selected_env or selected_env or "",
+            board=project.detected_board,
+            board_family=project.board_family,
+        )
+        op_log.record_stage("detect", "ok", f"Detected {project.project_type} ({project.board_family})")
 
         plan = self.preview_install(
             project_path=root,
@@ -1123,6 +1139,7 @@ class InstallerEngine:
             overwrite_conflicts=overwrite_conflicts,
             allow_unknown_compatibility=allow_unknown_compatibility,
         )
+        op_log.record_stage("preview", "ok", f"Resolved modules: {', '.join(plan.resolved_modules)}")
 
         report = OperationReport(
             operation="install",
@@ -1133,28 +1150,80 @@ class InstallerEngine:
             modules_affected=list(plan.resolved_modules),
             warnings=list(plan.warnings),
             integration_snippet=_integration_snippet(),
+            operation_id=op_log.operation_id,
+            diagnostic_id=op_log.diagnostic_id,
+            operation_stage="preview",
+            mutated_project=False,
         )
 
         if plan.conflicts:
-            report.errors = [
-                f"Conflict on '{c.path}': {c.reason} ({c.resolution_hint})"
-                for c in plan.conflicts
-            ]
+            report.operation_stage = "preview"
+            report.mutated_project = False
+            for c in plan.conflicts:
+                report.errors.append(f"Conflict on '{c.path}': {c.reason} ({c.resolution_hint})")
+                err_code = (
+                    MODULE_INCOMPATIBLE
+                    if "MODULE_INCOMPATIBLE" in c.reason
+                    else COMPATIBILITY_UNKNOWN
+                    if "COMPATIBILITY_UNKNOWN" in c.reason
+                    else CONFLICT_DETECTED
+                )
+                err_obj = EufiError(
+                    code=err_code,
+                    category="compatibility"
+                    if err_code in {MODULE_INCOMPATIBLE, COMPATIBILITY_UNKNOWN}
+                    else "filesystem",
+                    severity="error",
+                    message=c.reason,
+                    details=f"Conflict on '{c.path}' (module: {c.module_id})",
+                    suggested_action=c.resolution_hint,
+                    recoverable=True,
+                    retryable=False,
+                    operation_stage="preview",
+                    affected_path=c.path,
+                    mutated_project=False,
+                    operation_id=op_log.operation_id,
+                )
+                report.structured_errors.append(err_obj.to_dict())
+                op_log.record_error(err_obj)
+            op_log.record_stage("preview", "blocked", f"{len(plan.conflicts)} blocking conflict(s)")
             report.finished_at = _utc_now()
+            report.log_path = op_log.flush(success=False, mutated_project=False)
             return report
 
         diag = diagnose_project(project)
         if not diag.compatible:
+            report.operation_stage = "compatibility"
+            report.mutated_project = False
             report.errors = [
                 f"{item.title}: {item.message}" for item in diag.errors
             ] or ["Project is not compatible with selected ESP32/Arduino modules."]
+            err_obj = EufiError(
+                code=MODULE_INCOMPATIBLE,
+                category="compatibility",
+                severity="error",
+                message=report.errors[0],
+                details="; ".join(report.errors),
+                suggested_action="Verifique a plataforma, placa e framework no diagnóstico do projeto.",
+                recoverable=False,
+                retryable=False,
+                operation_stage="compatibility",
+                mutated_project=False,
+                operation_id=op_log.operation_id,
+            )
+            report.structured_errors.append(err_obj.to_dict())
+            op_log.record_error(err_obj)
+            op_log.record_stage("compatibility", "blocked", "Project failed compatibility check")
             report.finished_at = _utc_now()
+            report.log_path = op_log.flush(success=False, mutated_project=False)
             return report
 
         # Mandatory backup before ANY filesystem mutation (PRD §4, §14)
+        report.operation_stage = "backup"
         _progress(22, "Criando backup automático do projeto...")
         backup = create_backup(root, reason="pre-install")
         report.backup_id = backup.backup_id
+        op_log.record_stage("backup", "ok", f"Created backup {backup.backup_id}")
 
         try:
             manifests = [self.catalog.get(mid) for mid in plan.resolved_modules]
@@ -1163,6 +1232,7 @@ class InstallerEngine:
             now = _utc_now()
 
             # Write package files
+            report.operation_stage = "write"
             total_mods = max(1, len(manifests))
             for idx, m in enumerate(manifests, start=1):
                 _progress(
@@ -1180,6 +1250,7 @@ class InstallerEngine:
                         report.skipped_files.append(fspec.target)
                     else:
                         existed = dst.exists()
+                        report.mutated_project = True
                         atomic_write_bytes(dst, data)
                         if existed:
                             report.updated_files.append(fspec.target)
@@ -1206,6 +1277,7 @@ class InstallerEngine:
                     report.skipped_files.append(rel_target)
                 else:
                     existed = dst.exists()
+                    report.mutated_project = True
                     atomic_write_bytes(dst, data)
                     if existed:
                         report.updated_files.append(rel_target)
@@ -1213,8 +1285,10 @@ class InstallerEngine:
                         report.created_files.append(rel_target)
                 new_gen_hashes[rel_target] = new_hash
             state.generated_files = new_gen_hashes
+            op_log.record_stage("write", "ok", f"Created {len(report.created_files)}, updated {len(report.updated_files)}")
 
             # Patch platformio.ini safely
+            report.operation_stage = "patch"
             _progress(74, "Atualizando platformio.ini e integrando src/main.cpp...")
             if project.project_type == "platformio" and project.selected_env:
                 ini_path = root / "platformio.ini"
@@ -1236,6 +1310,7 @@ class InstallerEngine:
                     upgrade_platform_for_nat=upgrade_nat_platform,
                 )
                 if new_ini != old_ini:
+                    report.mutated_project = True
                     atomic_write_text(ini_path, new_ini, encoding="utf-8")
                     report.patched_files.append("platformio.ini")
                 else:
@@ -1250,16 +1325,22 @@ class InstallerEngine:
                     for w in src_warnings:
                         if w not in report.warnings:
                             report.warnings.append(w)
+                            op_log.record_warning(w)
                     if new_main != old_main:
+                        report.mutated_project = True
                         atomic_write_text(main_path, new_main, encoding="utf-8")
                         report.patched_files.append(project.main_source_path)
                     else:
                         report.skipped_files.append(project.main_source_path)
+            op_log.record_stage("patch", "ok", f"Patched {len(report.patched_files)} file(s)")
 
+            report.operation_stage = "state"
             save_project_state(root, state)
+            op_log.record_stage("state", "ok", "Persisted .eufi/state.json")
 
             # Optional PlatformIO compile test
             if run_compile_test:
+                report.operation_stage = "build"
                 _progress(84, "Executando compilação de teste (pio run)...")
                 report.build_test = run_build_test(
                     root,
@@ -1268,27 +1349,60 @@ class InstallerEngine:
                     proc_holder=proc_holder,
                 )
                 if report.build_test.get("executed") and not report.build_test.get("success"):
-                    report.warnings.append(
-                        "PlatformIO test build reported errors. Review build_test output or restore backup if needed."
-                    )
+                    warn_msg = "PlatformIO test build reported errors. Review build_test output or restore backup if needed."
+                    report.warnings.append(warn_msg)
+                    op_log.record_warning(warn_msg)
+                op_log.record_stage(
+                    "build",
+                    "ok" if report.build_test.get("success") else "failed",
+                    "Compile test finished",
+                )
 
             report.success = True
+            report.operation_stage = "complete"
             report.finished_at = _utc_now()
+            report.log_path = op_log.flush(
+                success=True,
+                backup_id=report.backup_id,
+                mutated_project=report.mutated_project,
+            )
             self._write_operation_log(root, report)
             _progress(100, "Instalação concluída com sucesso!")
             return report
 
         except Exception as exc:  # noqa: BLE001
             # Automatic rollback on unexpected failure
+            err_obj = classify_exception(
+                exc,
+                operation_stage=report.operation_stage,
+                mutated_project=report.mutated_project,
+                operation_id=op_log.operation_id,
+            )
+            report.structured_errors.append(err_obj.to_dict())
+            op_log.record_error(err_obj)
             report.errors.append(redact_text(f"Installation failed: {exc}"))
             try:
                 restore_backup(root, backup.backup_id)
                 report.rolled_back = True
                 report.warnings.append(f"Automatic rollback restored backup '{backup.backup_id}'.")
+                op_log.record_stage("rollback", "ok", f"Restored backup {backup.backup_id}")
             except Exception as rollback_exc:  # noqa: BLE001
+                rb_err = classify_exception(
+                    rollback_exc,
+                    operation_stage="rollback",
+                    mutated_project=report.mutated_project,
+                    operation_id=op_log.operation_id,
+                )
+                report.structured_errors.append(rb_err.to_dict())
+                op_log.record_error(rb_err)
                 report.errors.append(redact_text(f"Rollback failed: {rollback_exc}"))
             report.success = False
             report.finished_at = _utc_now()
+            report.log_path = op_log.flush(
+                success=False,
+                backup_id=report.backup_id,
+                mutated_project=report.mutated_project,
+            )
             return report
 
     def uninstall(

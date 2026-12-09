@@ -21,6 +21,7 @@ from installer.core.device_manager import (
 from installer.core.diagnostics import diagnose_project
 from installer.core.engine import InstallerEngine, load_project_state
 from installer.core.paths import resource_path, runtime_dir
+from installer.models.errors import classify_exception
 
 
 class DesktopApi:
@@ -53,6 +54,17 @@ class DesktopApi:
         self.serial_monitor.disconnect()
         if self.pio_runner.is_running():
             self.pio_runner.cancel()
+
+    @staticmethod
+    def _error_response(exc: Exception, *, stage: str = "") -> dict[str, Any]:
+        err = classify_exception(exc, operation_stage=stage)
+        return {
+            "ok": False,
+            "error": err.message,
+            "error_info": err.to_dict(),
+            "operation_id": err.operation_id,
+            "diagnostic_id": err.diagnostic_id,
+        }
 
     def get_app_meta(self) -> dict[str, Any]:
         candidates = [
@@ -129,7 +141,7 @@ class DesktopApi:
                 "state": state.to_dict(),
             }
         except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "error": str(exc)}
+            return self._error_response(exc, stage="analyze")
 
     def preview_install(
         self,
@@ -149,7 +161,7 @@ class DesktopApi:
             )
             return {"ok": True, "plan": plan.to_dict()}
         except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "error": str(exc)}
+            return self._error_response(exc, stage="preview")
 
     def run_install(
         self,
@@ -171,7 +183,7 @@ class DesktopApi:
             )
             return {"ok": True, "report": report.to_dict()}
         except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "error": str(exc)}
+            return self._error_response(exc, stage="install")
 
     def run_uninstall(
         self,
@@ -187,7 +199,7 @@ class DesktopApi:
             )
             return {"ok": True, "report": report.to_dict()}
         except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "error": str(exc)}
+            return self._error_response(exc, stage="uninstall")
 
     def start_install_async(
         self,

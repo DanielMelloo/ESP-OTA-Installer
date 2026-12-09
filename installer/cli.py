@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import traceback
 from typing import Any
 
 from installer import __app_name__, __version__
@@ -13,6 +14,7 @@ from installer.core.catalog import ModuleCatalog
 from installer.core.detector import detect_project
 from installer.core.diagnostics import diagnose_project
 from installer.core.engine import InstallerEngine
+from installer.models.errors import EufiError, classify_exception
 
 
 def _parse_option_overrides(raw_opts: list[str] | None) -> dict[str, dict[str, Any]]:
@@ -43,6 +45,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="eufi",
         description=f"{__app_name__} v{__version__}",
+    )
+    parser.add_argument(
+        "-v",
+        "--verbose",
+        action="store_true",
+        default=False,
+        help="Show technical details and stack trace on error.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -102,10 +111,42 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _emit_cli_error(err: EufiError, *, as_json: bool, verbose: bool, exc: Exception | None = None) -> None:
+    if as_json:
+        _print_json({"ok": False, "error": err.message, "error_info": err.to_dict()})
+        return
+    print(f"[{err.code}] {err.message}", file=sys.stderr)
+    if err.probable_cause:
+        print(f"  Causa provável: {err.probable_cause}", file=sys.stderr)
+    if err.suggested_action:
+        print(f"  Próximo passo:  {err.suggested_action}", file=sys.stderr)
+    if err.operation_id or err.diagnostic_id:
+        print(
+            f"  Referência:     op={err.operation_id or '-'} | diag={err.diagnostic_id}",
+            file=sys.stderr,
+        )
+    if verbose:
+        if err.details:
+            print(f"  Detalhes:       {err.details}", file=sys.stderr)
+        if exc is not None:
+            traceback.print_exception(type(exc), exc, exc.__traceback__, file=sys.stderr)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    verbose = bool(getattr(args, "verbose", False))
+    as_json = bool(getattr(args, "as_json", False))
 
+    try:
+        return _dispatch(args)
+    except Exception as exc:  # noqa: BLE001
+        err = classify_exception(exc, operation_stage=str(getattr(args, "command", "")))
+        _emit_cli_error(err, as_json=as_json, verbose=verbose, exc=exc)
+        return 2 if err.code in {"INVALID_OPTIONS", "MODULE_INCOMPATIBLE", "COMPATIBILITY_UNKNOWN"} else 1
+
+
+def _dispatch(args: argparse.Namespace) -> int:
     catalog = ModuleCatalog()
     engine = InstallerEngine(catalog=catalog)
 
