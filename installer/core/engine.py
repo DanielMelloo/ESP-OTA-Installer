@@ -1082,6 +1082,14 @@ class InstallerEngine:
                 "Access Point Manager supports STA, AP, and AP+STA. Sharing internet (NAT routing) between interfaces is NOT enabled automatically by AP+STA."
             )
 
+        plan_fp = self._compute_plan_fingerprint(
+            root=root,
+            resolved_modules=resolved_ids,
+            target_paths=[a.path for a in actions],
+            config_file=project.config_file,
+            main_source_path=project.main_source_path,
+        )
+
         return InstallPlan(
             project_root=str(root),
             selected_modules=selected_modules,
@@ -1094,7 +1102,37 @@ class InstallerEngine:
             pio_lib_deps_to_add=pio_lib_deps,
             build_flags_to_add=build_flags,
             can_proceed=len(conflicts) == 0 and diag.compatible,
+            plan_fingerprint=plan_fp,
         )
+
+    @staticmethod
+    def _compute_plan_fingerprint(
+        *,
+        root: Path,
+        resolved_modules: list[str],
+        target_paths: list[str],
+        config_file: str,
+        main_source_path: str,
+    ) -> str:
+        """Compute deterministic SHA-256 fingerprint of project files relevant to this install plan."""
+        watch_rel: set[str] = set(target_paths)
+        if config_file:
+            watch_rel.add(config_file)
+        if main_source_path:
+            watch_rel.add(main_source_path)
+        watch_rel.add(".eufi/state.json")
+
+        snapshot: dict[str, Any] = {
+            "modules": list(resolved_modules),
+            "files": {},
+        }
+        for rel in sorted(watch_rel):
+            try:
+                p = resolve_inside(root, rel)
+            except PathValidationError:
+                continue
+            snapshot["files"][rel] = sha256_file(p) if p.is_file() else None
+        return sha256_bytes(json.dumps(snapshot, sort_keys=True).encode("utf-8"))
 
     def install(
         self,
@@ -1105,6 +1143,7 @@ class InstallerEngine:
         allow_unverified: bool = False,
         overwrite_conflicts: bool = False,
         allow_unknown_compatibility: bool = False,
+        expected_plan_fingerprint: str | None = None,
         run_compile_test: bool = False,
         progress_cb: Callable[[int, str], None] | None = None,
         log_cb: Callable[[str], None] | None = None,
@@ -1156,6 +1195,34 @@ class InstallerEngine:
             operation_stage="preview",
             mutated_project=False,
         )
+
+        if expected_plan_fingerprint and plan.plan_fingerprint != expected_plan_fingerprint:
+            report.operation_stage = "preview"
+            report.mutated_project = False
+            report.install_status = "blocked"
+            report.build_status = "not_run"
+            msg = "O projeto foi alterado após o preview; o plano anterior foi invalidado por segurança."
+            report.errors.append(msg)
+            err_obj = EufiError(
+                code=CONFLICT_DETECTED,
+                category="filesystem",
+                severity="error",
+                message=msg,
+                details=f"expected_plan_fingerprint={expected_plan_fingerprint[:12]}..., actual={plan.plan_fingerprint[:12]}...",
+                probable_cause="Um arquivo monitorado (platformio.ini, src/main.cpp, state.json ou destino) mudou entre o preview e a instalação.",
+                suggested_action="Execute um novo preview para revisar as alterações atualizadas antes de instalar.",
+                recoverable=True,
+                retryable=True,
+                operation_stage="preview",
+                mutated_project=False,
+                operation_id=op_log.operation_id,
+            )
+            report.structured_errors.append(err_obj.to_dict())
+            op_log.record_error(err_obj)
+            op_log.record_stage("preview", "invalidated", "Plan fingerprint mismatch")
+            report.finished_at = _utc_now()
+            report.log_path = op_log.flush(success=False, mutated_project=False)
+            return report
 
         if plan.conflicts:
             report.operation_stage = "preview"

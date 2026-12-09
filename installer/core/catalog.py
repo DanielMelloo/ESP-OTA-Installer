@@ -26,6 +26,8 @@ from installer.models.package import (
 from installer.models.project import ProjectInfo
 
 _FLASH_SIZE_RE = re.compile(r"^\s*(\d+)\s*mb?\s*$", re.IGNORECASE)
+_SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.\-]+)?$")
+_MODULE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9\-_]{1,63}$")
 
 # Conservative known physical flash defaults (MB) for common official board IDs
 _KNOWN_BOARD_FLASH_MB: dict[str, int] = {
@@ -150,7 +152,26 @@ def _parse_manifest(manifest_path: Path) -> ModuleManifest:
     checksums = dict(raw.get("checksums", {}))
     trust_level = str(raw.get("trust_level", "third-party"))
     verification_warnings: list[str] = list(compat_warnings)
-    verified = len(compat_warnings) == 0
+
+    mod_id_str = str(raw.get("id", "")).strip()
+    mod_ver_str = str(raw.get("version", "")).strip()
+    if not _MODULE_ID_RE.match(mod_id_str):
+        verification_warnings.append(f"Invalid module id '{mod_id_str}': must be lowercase alphanumeric/hyphen.")
+    if not _SEMVER_RE.match(mod_ver_str):
+        verification_warnings.append(f"Invalid semver version '{mod_ver_str}' in manifest.")
+
+    for opt in options:
+        if opt.option_type == "select" and opt.choices and opt.default not in opt.choices:
+            verification_warnings.append(
+                f"Option '{opt.key}' default '{opt.default}' is not in choices {opt.choices}."
+            )
+        if opt.option_type == "int" and isinstance(opt.default, int) and not isinstance(opt.default, bool):
+            if opt.min_value is not None and opt.default < opt.min_value:
+                verification_warnings.append(f"Option '{opt.key}' default {opt.default} < min {opt.min_value}.")
+            if opt.max_value is not None and opt.default > opt.max_value:
+                verification_warnings.append(f"Option '{opt.key}' default {opt.default} > max {opt.max_value}.")
+
+    verified = len(verification_warnings) == 0
 
     if trust_level != "official":
         verified = False
@@ -453,3 +474,28 @@ class ModuleCatalog:
             if needed:
                 blockers[mid] = needed
         return blockers
+
+    def validate_catalog(self) -> list[str]:
+        """Validate cross-module catalog integrity: missing deps, cycles, warnings, and target collisions."""
+        issues: list[str] = []
+        target_owners: dict[str, str] = {}
+
+        for m in self.list_modules():
+            for w in m.verification_warnings:
+                issues.append(f"[{m.id}] {w}")
+            for dep in m.dependencies.modules:
+                if dep not in self._modules:
+                    issues.append(f"[{m.id}] Missing dependency module '{dep}'.")
+            try:
+                self.resolve_dependencies([m.id])
+            except (KeyError, ValueError) as exc:
+                issues.append(f"[{m.id}] Dependency graph error: {exc}")
+            for fspec in m.files:
+                key = fspec.target.strip().replace("\\", "/").lower()
+                if key in target_owners and target_owners[key] != m.id:
+                    issues.append(
+                        f"Target path collision on '{fspec.target}' between '{target_owners[key]}' and '{m.id}'."
+                    )
+                else:
+                    target_owners[key] = m.id
+        return issues

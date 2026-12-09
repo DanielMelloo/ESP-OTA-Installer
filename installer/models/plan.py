@@ -48,6 +48,7 @@ class InstallPlan:
     pio_lib_deps_to_add: list[str] = field(default_factory=list)
     build_flags_to_add: list[str] = field(default_factory=list)
     can_proceed: bool = True
+    plan_fingerprint: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -62,6 +63,7 @@ class InstallPlan:
             "pio_lib_deps_to_add": self.pio_lib_deps_to_add,
             "build_flags_to_add": self.build_flags_to_add,
             "can_proceed": self.can_proceed,
+            "plan_fingerprint": self.plan_fingerprint,
             "summary": {
                 "create": sum(1 for a in self.file_actions if a.action == "create"),
                 "update": sum(1 for a in self.file_actions if a.action == "update"),
